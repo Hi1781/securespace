@@ -1,0 +1,36 @@
+name: import-092
+on:
+  push:
+    paths:
+      - '.github/workflows/import-092.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: 下载并解压源码包
+        run: |
+          curl -sSL -o /tmp/src.tar.gz https://aka.doubaocdn.com/s/bIkFU1E7bV
+          ls -l /tmp/src.tar.gz
+          tar xzf /tmp/src.tar.gz -C .
+      - name: 校验关键文件
+        run: |
+          wc -c public/app.js public/style.css public/index.html server/signal.js main.js
+          grep -c beautyStart public/app.js
+      - name: 提交并推送
+        run: |
+          git config user.name "Hi1781"
+          git config user.email "Hi-17812345@outlook.com"
+          git add -A
+          git commit -m "release: v0.9.2 会议治理 · 设备管理 · 本机美颜" || echo "nothing to commit"
+          git push origin HEAD:main
+      - name: 自删工作流
+        run: |
+          git rm -q .github/workflows/import-092.yml || true
+          git commit -m "chore: 移除一次性导入工作流" || true
+          git push origin HEAD:main
