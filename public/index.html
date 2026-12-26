@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SecureSpace</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ========== 首页 ========== -->
+<div class="home" id="homeView">
+  <header class="home-head">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 2.6l7.4 3.1v6.1c0 4.5-3.1 8.4-7.4 9.6-4.3-1.2-7.4-5.1-7.4-9.6V5.7z"/>
+        <path d="M9 12.1l2.2 2.2 4-4.2"/>
+      </svg>
+      <span>SecureSpace</span>
+    </div>
+    <div class="home-head-right">
+      <div class="conn-pill" id="homeConn">
+        <i class="dot"></i><span id="homeConnText">未连接</span>
+      </div>
+      <button class="avatar-btn" id="avatarBtn" title="个人设置">
+        <span class="avatar av-blue" id="homeAvatar">?</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="home-main">
+    <!-- 概览 -->
+    <section class="home-hero" id="heroView">
+      <div class="hero-copy">
+        <h1>加密会议</h1>
+        <p>音视频在参与者设备之间直连，服务器只转发连接参数，看不到内容。</p>
+      </div>
+
+      <div class="action-row">
+        <button class="action-card ac-lead" id="quickCard">
+          <span class="ac-icon">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </span>
+          <span class="ac-body">
+            <span class="ac-title">快速发起<span class="ac-badge" id="quickBadge" hidden>桌面版</span></span>
+            <span class="ac-desc">点开自动生成信令地址，确认后开始</span>
+          </span>
+          <svg class="ac-arrow" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+
+        <button class="action-card" id="joinCard">
+          <span class="ac-icon">
+            <svg viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
+          </span>
+          <span class="ac-body">
+            <span class="ac-title">加入会议</span>
+            <span class="ac-desc">粘贴邀请自动填好，或输入会议号</span>
+          </span>
+          <svg class="ac-arrow" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+      </div>
+
+      <div class="hero-alt">
+        <button class="link-btn" id="startCard">自定义发起：设置会议号与口令</button>
+      </div>
+
+      <div class="recent" id="recentWrap" style="display:none">
+        <div class="recent-label">最近进入</div>
+        <div class="recent-list" id="recentList"></div>
+      </div>
+    </section>
+
+    <!-- 发起 -->
+    <section class="panel-view" id="startView">
+      <button class="back-btn" data-back>
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg><span>返回</span>
+      </button>
+      <h2 class="pv-title">发起会议</h2>
+      <p class="pv-sub">会议号与信令地址都由程序生成，确认后点发起。</p>
+
+      <div class="form">
+        <div class="field">
+          <span class="field-label">入口方式</span>
+          <div class="seg" id="startModeSeg">
+            <button class="seg-item active" type="button" data-sm="auto">自动建立</button>
+            <button class="seg-item" type="button" data-sm="manual">用已有信令</button>
+          </div>
+          <span class="field-hint" id="startModeHint">自动：后台起本机信令 + 公网隧道，入口自动填好并生成邀请。</span>
+        </div>
+
+        <div class="field" id="genSignalField">
+          <span class="field-label">信令地址 <em class="opt">程序生成，不用手填</em></span>
+          <div class="field-inline">
+            <input id="genSignal" readonly placeholder="正在生成…" spellcheck="false" autocomplete="off">
+            <button class="ghost-btn" id="genSignalBtn" type="button" title="换一条">
+              <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-3-6.7"/><path d="M21 4v5h-5"/></svg>
+            </button>
+          </div>
+          <span class="field-hint" id="genSignalHint">由本机生成并自动填好，想要新的点右侧刷新。</span>
+        </div>
+
+        <label class="field" id="startSignalField" style="display:none">
+          <span class="field-label">信令地址</span>
+          <input id="startSignalInput" placeholder="wss://example.com/ws 或 1.2.3.4:3000" spellcheck="false" autocomplete="off">
+          <span class="field-hint">用已有的信令节点开会，不登记地址簿。把会议号和这个地址一起发给对方。</span>
+        </label>
+
+        <label class="field">
+          <span class="field-label">会议号</span>
+          <div class="field-inline">
+            <input id="newRoomInput" maxlength="32" autocomplete="off" spellcheck="false">
+            <button class="ghost-btn" id="regenBtn" type="button">
+              <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-3-6.7"/><path d="M21 4v5h-5"/></svg>
+            </button>
+          </div>
+        </label>
+
+        <label class="field">
+          <span class="field-label">你的昵称</span>
+          <input id="startNameInput" maxlength="16" placeholder="别人看到的名字">
+        </label>
+
+        <div class="field">
+          <div class="field-row">
+            <span class="field-label">会议密码</span>
+            <button class="switch on" id="pwdSwitch" type="button" aria-label="启用密码"><span class="knob"></span></button>
+          </div>
+          <input id="startPwdInput" type="password" maxlength="64" placeholder="至少 4 位，告诉参与者即可">
+          <span class="field-hint" id="pwdHint">关闭密码后，任何知道会议号的人都能进入。</span>
+        </div>
+      </div>
+
+      <button class="primary-btn" id="doStartBtn">发起会议</button>
+      <div class="form-err" id="startErr"></div>
+    </section>
+
+    <!-- 加入 -->
+    <section class="panel-view" id="joinView2">
+      <button class="back-btn" data-back>
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg><span>返回</span>
+      </button>
+      <h2 class="pv-title">加入会议</h2>
+      <p class="pv-sub">把对方发来的邀请整段粘进来，会议号、口令、入口都会自动填好。</p>
+
+      <div class="form">
+        <div class="field">
+          <span class="field-label">粘贴邀请 <em class="opt">最省事</em></span>
+          <div class="field-inline">
+            <input id="pasteInvite" placeholder="粘贴邀请文本或邀请码，自动识别" spellcheck="false" autocomplete="off">
+            <button class="ghost-btn" id="pasteBtn" type="button" title="从剪贴板读取">
+              <svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/></svg>
+            </button>
+          </div>
+          <span class="field-hint" id="pasteHint">识别会议号、口令与信令地址；填好后直接点加入。</span>
+        </div>
+
+        <div class="field">
+          <span class="field-label">加入方式</span>
+          <div class="seg" id="joinModeSeg">
+            <button class="seg-item active" type="button" data-jm="room">按会议号</button>
+            <button class="seg-item" type="button" data-jm="direct">直连信令</button>
+          </div>
+          <span class="field-hint" id="joinModeHint">按会议号：向地址簿查当前入口。直连：直接用对方给你的信令地址。</span>
+        </div>
+
+        <label class="field" id="joinSignalField" style="display:none">
+          <span class="field-label">信令地址</span>
+          <input id="joinSignalInput" placeholder="wss://example.com/ws 或 1.2.3.4:3000" spellcheck="false" autocomplete="off">
+          <span class="field-hint">必须与会议号、密码一起，落在同一个房间里。</span>
+        </label>
+
+        <label class="field">
+          <span class="field-label">会议号</span>
+          <input id="joinRoomInput" maxlength="32" autocomplete="off" spellcheck="false" placeholder="例如 team-4821">
+        </label>
+
+        <label class="field">
+          <span class="field-label">你的昵称</span>
+          <input id="joinNameInput" maxlength="16" placeholder="别人看到的名字">
+        </label>
+
+        <label class="field">
+          <span class="field-label">会议密码 <em class="opt">无密码可留空</em></span>
+          <input id="joinPwdInput" type="password" maxlength="64" placeholder="没有密码就留空">
+        </label>
+      </div>
+
+      <button class="primary-btn" id="doJoinBtn">加入会议</button>
+      <div class="form-err" id="joinErr"></div>
+    </section>
+  </main>
+
+  <footer class="home-foot">
+    <span id="footNode">节点：自动</span>
+    <span class="foot-sep"></span>
+    <span id="footHub">地址簿：未配置</span>
+    <span class="foot-sep"></span>
+    <button class="link-btn" id="advancedBtn">连接设置</button>
+  </footer>
+</div>
+
+<!-- ========== 设置面板 ========== -->
+<aside class="sheet" id="settingsPanel">
+  <div class="sheet-head">
+    <div class="sheet-title">个人设置</div>
+    <button class="icon-btn" id="settingsClose" title="关闭">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body">
+    <div class="set-block">
+      <div class="set-label">昵称</div>
+      <input id="setName" maxlength="16" placeholder="你的昵称">
+    </div>
+
+    <div class="set-block">
+      <div class="set-label">头像颜色</div>
+      <div class="swatches" id="swatches"></div>
+    </div>
+
+    <div class="set-block">
+      <div class="set-label">进入频道时</div>
+      <div class="set-row">
+        <span class="set-desc">自动开启麦克风</span>
+        <button class="switch on" id="setMicSwitch" type="button"><span class="knob"></span></button>
+      </div>
+      <div class="set-row">
+        <span class="set-desc">自动开启摄像头</span>
+        <button class="switch on" id="setCamSwitch" type="button"><span class="knob"></span></button>
+      </div>
+    </div>
+
+    <div class="set-block">
+      <div class="set-label">传输方式</div>
+      <div class="seg" id="transportSeg">
+        <button class="seg-item active" data-tp="auto">直连优先</button>
+        <button class="seg-item" data-tp="relay">强制中继</button>
+      </div>
+      <div class="set-hint" id="transportHint">先尝试点对点直连，失败时自动走加密中继。</div>
+    </div>
+
+    <div class="set-block">
+      <div class="set-row">
+        <span class="set-desc">端到端加密</span>
+        <button class="switch on" id="setEncSwitch" type="button"><span class="knob"></span></button>
+      </div>
+      <div class="set-hint">关闭后消息与文件明文直传，适合大文件与屏幕共享等吞吐优先的场景。</div>
+    </div>
+
+    <div class="set-block">
+      <div class="set-row">
+        <div class="set-label">地址簿服务</div>
+        <button class="link-btn" id="clearHub" type="button">清空</button>
+      </div>
+      <input id="setDiscovery" placeholder="留空 = 不上传、不查询" spellcheck="false">
+      <div class="set-hint">留空时一切都在本机：不登记、不查询、直接进频道，入口靠复制发给对方。填地址后才按会议号自动查。</div>
+    </div>
+
+    <div class="set-block">
+      <div class="set-label">信令节点</div>
+      <input id="setSignal" placeholder="留空 = 与页面同源" spellcheck="false">
+      <div class="set-hint">通常不需要改。填写后覆盖发现服务返回的地址。</div>
+    </div>
+
+    <div class="set-block">
+      <button class="danger-btn" id="clearCacheBtn">清理本地缓存</button>
+      <div class="set-hint">清除聊天记录、草稿与频道列表，不影响账号（本项目无账号）。</div>
+    </div>
+
+    <div class="set-block">
+      <div class="set-label">我的公钥指纹</div>
+      <div class="fp" id="settingsFp">进入频道后生成</div>
+    </div>
+  </div>
+</aside>
+<div class="sheet-mask" id="sheetMask"></div>
+
+<!-- ========== 建会进度 ========== -->
+<div class="boot" id="bootOverlay" hidden>
+  <div class="boot-box">
+    <div class="boot-ring"></div>
+    <div class="boot-title" id="bootTitle">正在建立加密入口</div>
+    <div class="boot-sub" id="bootSub">本机信令 → 公网隧道 → 登记地址</div>
+  </div>
+</div>
+
+<!-- ========== 主界面 ========== -->
+<div class="app" id="appView" style="display:none">
+  <aside class="side">
+    <div class="side-head">
+      <div class="side-title" id="sideRoom">频道</div>
+      <div class="side-sub" id="sidePeerCount">0 人在线</div>
+      <button class="entry-line" id="entryLine" hidden title="复制入口地址">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1"/><path d="M14 11a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1"/></svg>
+        <span id="entryText"></span>
+      </button>
+    </div>
+
+    <div class="side-section">频道</div>
+    <div class="peer-list" id="roomList"></div>
+
+    <div class="side-section">成员</div>
+    <div class="peer-list" id="peerList"></div>
+
+    <div class="scan-card" id="scanCard" hidden>
+      <div class="scan-head">手机扫码加入</div>
+      <canvas class="scan-canvas" id="scanCanvas" width="180" height="180"></canvas>
+      <button class="scan-url" id="scanUrl" title="复制地址"></button>
+      <div class="scan-tip">连同一个 WiFi，扫完点一下加入</div>
+    </div>
+
+    <div class="side-foot">
+      <button class="side-me" id="sideMe">
+        <span class="avatar av-blue" id="sideAvatar">?</span>
+        <span class="side-me-name" id="sideMeName">我</span>
+      </button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <div>
+        <div class="t-title" id="chatTitle">频道</div>
+        <div class="t-sub">
+          <span class="badge-lock" id="badgeLock"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg><span id="badgeLockText">E2EE</span></span>
+          <button class="room-chip" id="roomChip" title="复制会议号与邀请说明">
+            <span id="roomChipText">会议号</span>
+            <svg class="ic" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>
+          </button>
+          <span id="connState">未连接</span>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button class="icon-btn" id="encBtn" title="传输加密开关">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+        </button>
+        <button class="icon-btn" id="secBtn" title="安全与身份">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/><circle cx="12" cy="16" r="1"/></svg>
+        </button>
+        <button class="icon-btn" id="retryBtn" title="重连信令" style="display:none">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
+        </button>
+        <button class="icon-btn" id="callBtn" title="进入会议">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="2" y="6" width="13" height="12" rx="2"/><path d="M15 10l7-4v12l-7-4z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 多人会议 -->
+    <div class="meeting" id="meetingGrid">
+      <div class="meeting-main">
+        <div class="video-grid" id="videoGrid"></div>
+        <div class="call-controls">
+          <button class="ctrl" id="micBtn" title="麦克风"><svg class="ic" viewBox="0 0 24 24"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4"/></svg></button>
+          <button class="ctrl" id="camBtn" title="摄像头"><svg class="ic" viewBox="0 0 24 24"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg></button>
+          <button class="ctrl" id="shareBtn" title="共享屏幕"><svg class="ic" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4M12 12V8M9 10.5L12 7.5l3 3"/></svg></button>
+          <button class="ctrl" id="raiseBtn" title="举手"><svg class="ic" viewBox="0 0 24 24"><path d="M7 11V6a1.5 1.5 0 013 0v5"/><path d="M10 11V4.5a1.5 1.5 0 013 0V11"/><path d="M13 11V6a1.5 1.5 0 013 0v7"/><path d="M16 10a1.5 1.5 0 013 1.2V15a6 6 0 01-6 6h-1a6 6 0 01-5.2-3l-2.4-4.2a1.6 1.6 0 012.7-1.7L8 14"/></svg></button>
+
+          <button class="ctrl theater-only" id="sideToggleBtn" title="会议消息"><svg class="ic" viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 01-9 8.4 8.9 8.9 0 01-3.9-.9L3 21l1.9-4.9A8.4 8.4 0 0112 3.1a8.4 8.4 0 019 8.4z"/></svg></button>
+          <button class="ctrl" id="fullBtn" title="全屏会议"><svg class="ic" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 00-2 2v3M16 3h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3M16 21h3a2 2 0 002-2v-3"/></svg></button>
+
+          <button class="ctrl hangup" id="hangupBtn" title="挂断"><svg class="ic" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.13.96.36 1.9.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0122 16.92z"/></svg></button>
+          <div class="meeting-timer" id="meetingTimer">00:00</div>
+        </div>
+      </div>
+      <aside class="meeting-side">
+        <div class="ms-head">会议内消息</div>
+        <div class="ms-people" id="meetPeople"></div>
+        <div class="ms-body" id="meetChatBody"></div>
+        <div class="ms-input">
+          <input id="meetChatInput" placeholder="仅会议参与者可见" maxlength="500">
+          <button id="meetChatSend">发送</button>
+        </div>
+      </aside>
+    </div>
+
+    <div class="chat-body" id="chatBody">
+      <div class="empty" id="emptyState">
+        <div class="big">还没有消息</div>
+        <div>发送后所有在线成员同时收到加密副本</div>
+      </div>
+    </div>
+
+    <div class="chat-input">
+      <div class="input-box">
+        <textarea id="msgInput" placeholder="输入消息，回车发送"></textarea>
+        <div class="input-tools">
+          <div class="tools">
+            <button class="icon-btn" id="fileBtn" title="发送文件">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+            <input type="file" id="fileInput" hidden>
+          </div>
+          <button class="send-btn" id="sendBtn">发送</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 安全面板 -->
+  <aside class="sec-panel" id="secPanel">
+    <div class="sp-head">
+      <div class="sp-title">安全与身份</div>
+      <button class="icon-btn" id="secClose" title="关闭">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="sp-body">
+      <div class="sp-block">
+        <div class="sp-label">传输加密</div>
+        <div class="sp-row">
+          <div class="sp-desc" id="encDesc">开启：消息与文件经 AES-256-GCM 加密后传输</div>
+          <button class="switch on" id="encSwitch" aria-label="传输加密开关"><span class="knob"></span></button>
+        </div>
+        <div class="sp-hint">关闭后消息与文件以明文直传，用于大文件、屏幕共享等吞吐优先的场景。</div>
+      </div>
+      <div class="sp-block">
+        <div class="sp-label">我的公钥指纹</div>
+        <div class="fp" id="selfFp">建立会话后生成</div>
+        <div class="sp-hint">把这串指纹念给对方核对，可确认没有中间人替换公钥。</div>
+      </div>
+      <div class="sp-block">
+        <div class="sp-label">成员指纹</div>
+        <div class="sp-list" id="peerFpList"><div class="sp-empty">暂无成员</div></div>
+      </div>
+      <div class="sp-block">
+        <div class="sp-label">连接诊断</div>
+        <div class="sp-list" id="diagList"><div class="sp-empty">暂无连接</div></div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="qrcode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

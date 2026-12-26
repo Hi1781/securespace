@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release/
+*.zip
+*.tar.gz
+*.deb
+*.AppImage
+*.exe
+*.log
+.DS_Store
+rooms.json
