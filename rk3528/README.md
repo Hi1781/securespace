@@ -4,6 +4,19 @@
 
 只做三件事：记录某房间当前的信令节点地址、下发地址、处理接管竞争（同一个房间被两台机器同时发起时，按版本号裁决谁生效）。不转发消息、不接触口令原文、不保存聊天内容。
 
+## 目录
+
+```
+rk3528/
+  main.go              服务源码（Go，单文件）
+  go.mod
+  rkdiscover.service   systemd unit，带沙箱约束
+  bin/                 编译好的产物，不用自己编
+    rkdiscover-linux-arm64
+    rkdiscover_0.1.0_arm64.deb
+    SHA256SUMS
+```
+
 ## 接口
 
 | 方法 | 路径 | 用途 |
@@ -25,12 +38,16 @@
 
 ## 装到板子上
 
-编译产物是静态链接的 aarch64 单文件，不依赖 glibc 版本，RK3528A 上直接跑。
+`bin/rkdiscover-linux-arm64` 是静态链接的 aarch64 单文件，不依赖 glibc 版本，RK3528A 上直接跑。先校一下校验和：
+
+```bash
+sha256sum -c bin/SHA256SUMS
+```
 
 **方式一：deb 包**
 
 ```bash
-sudo dpkg -i rkdiscover_0.1.0_arm64.deb
+sudo dpkg -i bin/rkdiscover_0.1.0_arm64.deb
 sudo systemctl enable --now rkdiscover
 curl -s http://127.0.0.1:8080/health
 ```
@@ -38,7 +55,7 @@ curl -s http://127.0.0.1:8080/health
 **方式二：单文件 + systemd**
 
 ```bash
-sudo install -m 0755 rkdiscover-linux-arm64 /usr/local/bin/rkdiscover
+sudo install -m 0755 bin/rkdiscover-linux-arm64 /usr/local/bin/rkdiscover
 sudo install -m 0644 rkdiscover.service /etc/systemd/system/rkdiscover.service
 sudo mkdir -p /var/lib/rkdiscover
 sudo systemctl daemon-reload
@@ -48,12 +65,12 @@ sudo systemctl status rkdiscover --no-pager
 
 `rkdiscover.service` 已经带了沙箱约束：`ProtectSystem=strict`、只允许写 `/var/lib/rkdiscover`、`NoNewPrivileges`。板子上没有别的服务要迁就的话，不用放宽。
 
-## 从源码编译
+## 从源码重编
 
 不需要交叉编译工具链，Go 自己就是。
 
 ```bash
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o rkdiscover-linux-arm64 .
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/rkdiscover-linux-arm64 .
 ```
 
 产物 5MB 左右，扔进板子任意目录都能运行。
@@ -68,7 +85,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o rkd
 cloudflared tunnel --url http://127.0.0.1:8080
 ```
 
-拿到 `https://xxx.trycloudflare.com` 之后，在 SecureSpace 的设置面板「地址簿服务」里填这个域名，前端会自动拼 `/register`、`/discover`、`/heartbeat`。
+拿到 `https://xxx.trycloudflare.com` 之后，在 SecureSpace 设置面板「地址簿服务」里填这个域名，前端会自动拼 `/register`、`/discover`、`/heartbeat`。
 
 **Nginx 反代**（有公网 IP 或已在做端口映射）
 
