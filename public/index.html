@@ -349,6 +349,23 @@
     <!-- 多人会议 -->
     <div class="meeting" id="meetingGrid">
       <div class="meeting-main">
+        <div class="meet-bar" id="meetBar">
+          <span class="role-chip" id="roleChip" hidden>成员</span>
+          <span class="timer-chip" id="timerChip">00:00</span>
+          <span class="lock-chip" id="lockChip" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="12" height="12"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>
+            等候席已开
+          </span>
+          <span class="chip-spacer"></span>
+          <button class="mb-btn" id="waitBtn" hidden>等候 0</button>
+          <button class="mb-btn" id="devBtn" title="设备与画质">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="14" height="14"><path d="M4 6h16v10H4z"/><path d="M9 20h6M12 16v4"/></svg>
+          </button>
+        </div>
+        <div class="mute-banner" id="muteBanner" hidden>
+          <span id="muteBannerText">主持人已全员闭麦</span>
+          <button id="speakReqBtn">申请发言</button>
+        </div>
         <div class="video-grid" id="videoGrid"></div>
         <div class="call-controls">
           <button class="ctrl" id="micBtn" title="麦克风"><svg class="ic" viewBox="0 0 24 24"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4"/></svg></button>
@@ -357,6 +374,12 @@
           <button class="ctrl" id="raiseBtn" title="举手"><svg class="ic" viewBox="0 0 24 24"><path d="M7 11V6a1.5 1.5 0 013 0v5"/><path d="M10 11V4.5a1.5 1.5 0 013 0V11"/><path d="M13 11V6a1.5 1.5 0 013 0v7"/><path d="M16 10a1.5 1.5 0 013 1.2V15a6 6 0 01-6 6h-1a6 6 0 01-5.2-3l-2.4-4.2a1.6 1.6 0 012.7-1.7L8 14"/></svg></button>
 
           <button class="ctrl theater-only" id="sideToggleBtn" title="会议消息"><svg class="ic" viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 01-9 8.4 8.9 8.9 0 01-3.9-.9L3 21l1.9-4.9A8.4 8.4 0 0112 3.1a8.4 8.4 0 019 8.4z"/></svg></button>
+          <button class="ctrl" id="beautyBtn" title="画面美化">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 4.6L18.5 9.5 13.9 11.4 12 16l-1.9-4.6L5.5 9.5l4.6-1.9z"/><path d="M18 15.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></svg>
+          </button>
+          <button class="ctrl" id="hostBtn" title="会议管理" hidden>
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3.2 2.5-5.2 5.5-5.2s5.5 2 5.5 5.2"/><path d="M17.5 8.5l1.6 1.6 3.4-3.6"/></svg>
+          </button>
           <button class="ctrl" id="fullBtn" title="全屏会议"><svg class="ic" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 00-2 2v3M16 3h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3M16 21h3a2 2 0 002-2v-3"/></svg></button>
 
           <button class="ctrl hangup" id="hangupBtn" title="挂断"><svg class="ic" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.13.96.36 1.9.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0122 16.92z"/></svg></button>
@@ -429,6 +452,141 @@
       </div>
     </div>
   </aside>
+</div>
+
+<!-- 会议管理 -->
+<aside class="sheet" id="hostPanel">
+  <div class="sheet-head">
+    <div class="sheet-title">会议管理</div>
+    <button class="icon-btn" id="hostClose" title="关闭">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body">
+    <div class="set-block">
+      <div class="set-label">全场</div>
+      <div class="act-grid">
+        <button class="act-btn" id="muteAllBtn" type="button">全员闭麦</button>
+        <button class="act-btn" id="lowerHandsBtn" type="button">放下所有手</button>
+        <button class="act-btn" id="lockBtn" type="button">开启等候席</button>
+        <button class="act-btn" id="everyoneHostBtn" type="button">全员主持人</button>
+      </div>
+      <div class="set-hint" id="hostHint">主持人动作由服务端校验后下发，其他人不能伪造。</div>
+    </div>
+
+    <div class="set-block" id="waitBlock" hidden>
+      <div class="set-row">
+        <div class="set-label">等候席</div>
+        <button class="link-btn" id="admitAllBtn" type="button">全部放行</button>
+      </div>
+      <div class="wait-list" id="waitList"></div>
+      <div class="set-hint">只有被放行的人才会拿到其他人的连接信息。</div>
+    </div>
+
+    <div class="set-block">
+      <div class="set-label">成员</div>
+      <div class="host-people" id="hostPeople"></div>
+    </div>
+  </div>
+</aside>
+
+<!-- 单个成员管理 -->
+<aside class="sheet sheet-sm" id="memberSheet">
+  <div class="sheet-head">
+    <div class="sheet-title" id="msTitle">成员</div>
+    <button class="icon-btn" id="msClose" title="关闭">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body">
+    <div class="ms-who">
+      <span class="ms-avatar" id="msAvatar">?</span>
+      <div>
+        <div class="ms-name" id="msName">成员</div>
+        <div class="ms-role" id="msRole">成员</div>
+      </div>
+    </div>
+    <div class="ms-actions" id="msActions"></div>
+  </div>
+</aside>
+
+<!-- 画面美化 -->
+<aside class="sheet sheet-sm" id="beautyPanel">
+  <div class="sheet-head">
+    <div class="sheet-title">画面美化</div>
+    <button class="icon-btn" id="beautyClose" title="关闭">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body">
+    <div class="set-block">
+      <div class="set-row">
+        <span class="set-desc">开启美颜</span>
+        <button class="switch" id="beautySwitch" type="button"><span class="knob"></span></button>
+      </div>
+      <div class="set-hint" id="beautyHint">关闭时用原始摄像头画面，几乎不占额外算力。</div>
+    </div>
+    <div class="set-block">
+      <div class="set-row"><div class="set-label">磨皮</div><span class="val" id="smoothVal">45</span></div>
+      <input type="range" id="smoothRange" min="0" max="100" value="45" class="range">
+      <div class="set-row"><div class="set-label">提亮</div><span class="val" id="brightVal">20</span></div>
+      <input type="range" id="brightRange" min="0" max="100" value="20" class="range">
+      <div class="set-row"><div class="set-label">红润</div><span class="val" id="toneVal">15</span></div>
+      <input type="range" id="toneRange" min="0" max="100" value="15" class="range">
+    </div>
+    <div class="set-hint">处理在本机的显卡上完成，画面不经过任何服务器。</div>
+  </div>
+</aside>
+
+<!-- 设备与画质 -->
+<aside class="sheet" id="devicePanel">
+  <div class="sheet-head">
+    <div class="sheet-title">设备</div>
+    <button class="icon-btn" id="deviceClose" title="关闭">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body">
+    <div class="set-block">
+      <div class="set-label">摄像头</div>
+      <select class="dev-select" id="camSelect"><option value="">默认设备</option></select>
+    </div>
+    <div class="set-block">
+      <div class="set-label">麦克风</div>
+      <select class="dev-select" id="micSelect"><option value="">默认设备</option></select>
+    </div>
+    <div class="set-block">
+      <div class="set-label">扬声器</div>
+      <select class="dev-select" id="spkSelect"><option value="">默认设备</option></select>
+      <div class="set-hint" id="spkHint">切换扬声器需要浏览器支持音频输出选择。</div>
+    </div>
+    <div class="set-block">
+      <div class="set-label">画质</div>
+      <div class="seg" id="qualitySeg">
+        <button class="seg-item" data-q="360" type="button">流畅</button>
+        <button class="seg-item active" data-q="480" type="button">标准</button>
+        <button class="seg-item" data-q="720" type="button">高清</button>
+      </div>
+      <div class="set-hint">标准适合手机；清晰度往上走，弱网时更容易卡。</div>
+    </div>
+    <div class="set-block">
+      <div class="set-row">
+        <span class="set-desc">本地预览镜像</span>
+        <button class="switch on" id="mirrorSwitch" type="button"><span class="knob"></span></button>
+      </div>
+      <div class="set-hint">只影响你自己看到的画面，别人看到的不会翻转。</div>
+    </div>
+  </div>
+</aside>
+
+<!-- 等候席 -->
+<div class="waiting-view" id="waitingView" hidden>
+  <div class="wv-card">
+    <div class="wv-ring"></div>
+    <div class="wv-title">正在等候主持人放行</div>
+    <div class="wv-sub" id="wvSub">这个会议室开启了等候席</div>
+    <button class="link-btn" id="wvCancel" type="button">离开会议室</button>
+  </div>
 </div>
 
 <div class="toast" id="toast"></div>

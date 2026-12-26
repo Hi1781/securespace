@@ -1,4 +1,4 @@
-/* SecureSpace 原型 v0.3.0
+/* SecureSpace v0.9.2
  * 多人 Mesh · E2EE 群聊 · 分片文件 · 多人会议 · 屏幕共享 · 传输加密开关
  */
 'use strict';
@@ -34,6 +34,16 @@ let micOn = true;
 let camOn = true;
 let sharing = false;
 let handRaised = false;
+// 美颜管线：源视频 → 画布 → 出流轨道，状态提前声明，避免任何早期调用踩到暂时性死区
+let beautyOn = false;
+let beautyVideo = null;
+let beautyCanvas = null;
+let beautyCtx = null;
+let beautyStream = null;
+let beautyTrack = null;
+let beautyRaf = 0;
+let beautyFrameAt = 0;
+const BEAUTY_FPS = 22;
 let activePeerId = null;
 let switchingRoom = false;
 let transportEncrypt = true;
@@ -49,7 +59,12 @@ const prefs = {
   transport: 'auto',   // auto | relay
   encrypt: true,
   discovery: '',       // 固定入口，如 https://your-domain/discover
-  signal: ''           // 手工覆盖信令地址
+  signal: '',          // 手工覆盖信令地址
+  camId: '', micId: '', spkId: '',   // 记住上次选的设备
+  quality: 480,        // 360 | 480 | 720
+  mirror: true,        // 本地预览镜像
+  smooth: 45, bright: 20, tone: 15,  // 美颜三档强度
+  beauty: false        // 进会时是否自动开美颜
 };
 let roomKey = '';        // 由密码派生，不保存明文
 let forcedNode = '';     // 桌面版发起会议时，本机信令地址优先
@@ -191,6 +206,7 @@ async function connectSignal() {
   ws.onopen = () => {
     retryCount = 0;
     firstConnected = true;
+    forcedExit = false;   // 新的一次连接，重新开始听角色变化
     setConn(publicWs ? '已连接信令 · 入口可复制' : '已连接信令，等待成员');
     ws.send(JSON.stringify({ type: 'join', room, name: myName, pubKey: myPubB64, roomKey }));
   };
@@ -202,18 +218,72 @@ async function connectSignal() {
       case 'peers':
         selfId = msg.selfId;
         if (Array.isArray(msg.iceServers) && msg.iceServers.length) iceServers = msg.iceServers;
-        for (const p of msg.peers) await addPeer(p.id, p.name, p.pubKey, true);
+        roleMap.clear();
+        for (const p of msg.peers) { roleMap.set(p.id, p.role || 'member'); await addPeer(p.id, p.name, p.pubKey, true); }
+        // 能收到 peers 就说明已经真的在房间里了，等候页该收起来
+        showWaiting(false);
+        applyMe(msg.me);
+        applyRoomMeta(msg.room);
+        waitingList = [];
+        refreshHostUI();
         refreshPeerList(); updateConn(); renderFingerprints();
         break;
       case 'peer-joined':
+        roleMap.set(msg.id, msg.role || 'member');
         await addPeer(msg.id, msg.name, msg.pubKey, false);
+        refreshHostUI();
         refreshPeerList(); updateConn(); renderFingerprints();
         break;
       case 'signal':
         await onSignal(msg.from, msg.data);
         break;
       case 'peer-left':
+        roleMap.delete(msg.id);
         removePeer(msg.id);
+        refreshHostUI();
+        break;
+
+      // ---- 会议管理 ----
+      case 'host-state':
+        applyRoomMeta(msg.room);
+        waitingList = Array.isArray(msg.waiting) ? msg.waiting : [];
+        refreshHostUI();
+        break;
+      case 'host-cmd':
+        onHostCmd(msg);
+        break;
+      case 'me-role':
+        applyMe(msg);
+        // 被踢、被拒之后紧接着会有角色重算，别让那句提示盖掉真正的原因
+        if (msg.roleLabel && !forcedExit) toast('你的会议身份变为：' + msg.roleLabel);
+        if (inMeeting) { renderMeetPeople(); layoutGrid(); }
+        break;
+      case 'host-denied':
+        toast(msg.reason || '这个操作被拒绝了');
+        break;
+      case 'waiting':
+        showWaiting(true, msg.hostName ? ('主持人「' + msg.hostName + '」会决定是否放你进来') : '这个会议室开启了等候席');
+        break;
+      case 'admitted':
+        showWaiting(false);
+        setConn('主持人已放行，正在连接…');
+        toast('主持人已放行');
+        break;
+      case 'denied':
+        forcedExit = true;
+        showWaiting(false);
+        try { if (ws) { ws.onclose = null; ws.close(); } } catch {}
+        backToForm(msg.by ? ('「' + msg.by + '」拒绝了你的加入请求') : '主持人拒绝了你的加入请求');
+        break;
+      case 'kicked':
+        forcedExit = true;
+        showWaiting(false);
+        try { if (ws) { ws.onclose = null; ws.close(); } } catch {}
+        backToForm(msg.by ? ('你已被「' + msg.by + '」移出会议') : '你已被移出会议');
+        break;
+      case 'speak-request':
+        toast('「' + (msg.name || '成员') + '」申请发言');
+        if ($('hostPanel') && $('hostPanel').classList.contains('show')) renderHostPanel();
         break;
       case 'rooms':
         renderRoomList(msg.rooms);
@@ -317,6 +387,8 @@ function ensureSendDir(pc) {
 }
 function currentVideoTrack() {
   if (sharing && screenStream) return screenStream.getVideoTracks()[0] || null;
+  // 开了美颜就发画布那条，摄像头的原始轨道留给自己看画面用
+  if (beautyOn && beautyTrack) return beautyTrack;
   return cameraTrack || null;
 }
 
@@ -558,6 +630,318 @@ async function onRelay(from, raw) {
     return;
   }
   if (obj) handleMessage(from, obj);
+}
+
+// ============================================================
+// 会议管理：角色、权限、等候席、成员操作
+// 权限由信令服务端裁定，前端只负责表现与执行下发指令。
+// 这样即使有人改前端，也拿不到管理别人的能力。
+// ============================================================
+let myRole = 'member';
+let forcedExit = false;   // 被踢或被拒后，不再接受角色变化提示
+let myPerms = { rank: 0 };
+let roomMeta = { locked: false, mutedAll: false, everyoneHost: false, ownerName: '', count: 0, waitingCount: 0 };
+const roleMap = new Map();      // peerId -> role
+let waitingList = [];
+let speakReqPending = false;
+let msTarget = null;            // 成员面板当前对象
+
+const ROLE_TEXT = { owner: '主持人（房主）', host: '主持人', cohost: '联席主持人', member: '成员' };
+
+function isHostish() { return (myPerms.rank || 0) >= 1; }
+function isTopHost() { return (myPerms.rank || 0) >= 2; }
+
+function applyMe(me) {
+  if (!me) return;
+  myRole = me.role || 'member';
+  myPerms = Object.assign({ rank: 0 }, me);
+  refreshHostUI();
+}
+
+function applyRoomMeta(r) {
+  if (!r) return;
+  roomMeta = Object.assign({}, roomMeta, r);
+  // 主持人刚按了全员闭麦，或者我进来时房间就已经闭麦：一秒都别多响
+  if (roomMeta.mutedAll && !isTopHost() && micOn && inMeeting) forceMic(false);
+  refreshHostUI();
+}
+
+// 角色徽标、管理入口、等候席角标、全员闭麦横幅，全在这一个地方对齐
+function refreshHostUI() {
+  const chip = $('roleChip');
+  if (chip) {
+    const known = myPerms.rank !== undefined;
+    chip.hidden = !known;
+    chip.textContent = ROLE_TEXT[myRole] || '成员';
+    chip.className = 'role-chip ' + (myRole === 'owner' ? 'owner' : myRole === 'host' ? 'host' : myRole === 'cohost' ? 'cohost' : '');
+  }
+  if ($('lockChip')) $('lockChip').hidden = !roomMeta.locked;
+
+  const hb = $('hostBtn');
+  if (hb) hb.hidden = !(isTopHost() || myPerms.canMuteOthers);
+
+  const wb = $('waitBtn');
+  if (wb) {
+    const n = waitingList.length;
+    wb.hidden = !(myPerms.canAdmit && n > 0);
+    wb.textContent = '等候 ' + n;
+    wb.classList.toggle('alert', n > 0);
+  }
+
+  const banner = $('muteBanner');
+  if (banner) {
+    banner.hidden = !roomMeta.mutedAll;
+    const t = $('muteBannerText');
+    if (t) {
+      t.textContent = roomMeta.mutedAll
+        ? (isTopHost() ? '已全员闭麦，成员可申请发言' : '主持人已全员闭麦')
+        : '';
+    }
+    const sb = $('speakReqBtn');
+    if (sb) {
+      sb.hidden = isTopHost();
+      sb.disabled = speakReqPending;
+      sb.textContent = speakReqPending ? '已申请' : '申请发言';
+    }
+  }
+
+  if ($('hostPanel') && $('hostPanel').classList.contains('show')) renderHostPanel();
+}
+
+function sendHost(action, extra) {
+  if (!wsLive()) { toast('信令未连接，稍后再试'); return; }
+  try { ws.send(JSON.stringify(Object.assign({ type: 'host', action }, extra || {}))); } catch { toast('发送失败'); }
+}
+
+// 不受「全员闭麦」限制的物理开关，只有本机指令和执行主持人指令才走这里
+function forceMic(on) {
+  micOn = !!on;
+  if (localStream) localStream.getAudioTracks().forEach((t) => { t.enabled = micOn; });
+  updateCtrlBtns();
+  broadcastMediaState();
+  updateTileFlags();
+}
+
+function forceCam(on) {
+  camOn = !!on;
+  if (!sharing && localStream) localStream.getVideoTracks().forEach((t) => { t.enabled = camOn; });
+  updateCtrlBtns();
+  broadcastMediaState();
+  updateTileFlags();
+}
+
+// 主持人下发的动作：能被叫停的只有自己那一路，别人的状态靠对方自己上报
+function onHostCmd(m) {
+  const mine = !!m.target && m.target === selfId;
+  const who = m.targetName || '成员';
+  switch (m.action) {
+    case 'mute':
+      if (mine) { forceMic(false); toast('主持人关闭了你的麦克风'); }
+      sysMeet(`${m.by} 关闭了${mine ? '你' : '「' + who + '」'}的麦克风`);
+      break;
+    case 'unmute':
+      if (mine) { forceMic(true); speakReqPending = false; toast('主持人已允许你发言'); }
+      sysMeet(`${m.by} 打开了${mine ? '你' : '「' + who + '」'}的麦克风`);
+      break;
+    case 'cam-off':
+      if (mine) { forceCam(false); toast('主持人关闭了你的摄像头'); }
+      sysMeet(`${m.by} 关闭了${mine ? '你' : '「' + who + '」'}的摄像头`);
+      break;
+    case 'cam-on':
+      if (mine) forceCam(true);
+      sysMeet(`${m.by} 打开了${mine ? '你' : '「' + who + '」'}的摄像头`);
+      break;
+    case 'mute-all':
+      roomMeta.mutedAll = true;
+      if (!mine && m.byId !== selfId) forceMic(false);
+      sysMeet(`${m.by} 开启了全员闭麦`);
+      break;
+    case 'unmute-all':
+      roomMeta.mutedAll = false;
+      speakReqPending = false;
+      sysMeet(`${m.by} 解除了全员闭麦`);
+      break;
+    case 'lower-all-hands':
+      if (handRaised) { handRaised = false; $('raiseBtn').classList.remove('on'); broadcastMediaState(); updateTileFlags(); }
+      sysMeet(`${m.by} 放下了所有人的手`);
+      break;
+    case 'kicked':
+      if (mine) {
+        toast('你已被移出会议');
+        setTimeout(() => { try { if (ws) { ws.onclose = null; ws.close(); } } catch {} backToForm('你已被主持人移出会议'); }, 600);
+      }
+      sysMeet(`${m.by} 将「${who}」移出了会议`);
+      break;
+    case 'role':
+      if (m.target) {
+        roleMap.set(m.target, m.role);
+        if (m.role === 'owner') roomMeta.ownerName = who;
+      }
+      sysMeet(`${m.by} 将「${who}」设为${m.roleLabel || ROLE_TEXT[m.role] || '成员'}`);
+      break;
+    case 'lock':
+      roomMeta.locked = true;
+      sysMeet(`${m.by} 开启了等候席`);
+      break;
+    case 'unlock':
+      roomMeta.locked = false;
+      sysMeet(`${m.by} 关闭了等候席`);
+      break;
+    case 'everyone-host':
+      roomMeta.everyoneHost = !!m.value;
+      sysMeet(`${m.by} ${m.value ? '开启了全员主持人，所有人可管理会议' : '关闭了全员主持人'}`);
+      break;
+    default:
+      break;
+  }
+  refreshHostUI();
+  if (inMeeting) { renderMeetPeople(); layoutGrid(); }
+}
+
+// ---------- 等候席 ----------
+function showWaiting(on, sub) {
+  const v = $('waitingView');
+  if (!v) return;
+  v.hidden = !on;
+  if (on && sub && $('wvSub')) $('wvSub').textContent = sub;
+}
+
+// ---------- 主持控制台 ----------
+function openHostPanel(force) {
+  const el = $('hostPanel'), mask = $('sheetMask');
+  if (!el) return;
+  const open = typeof force === 'boolean' ? force : !el.classList.contains('show');
+  el.classList.toggle('show', open);
+  if (mask) mask.classList.toggle('show', open);
+  if (open) renderHostPanel();
+}
+
+function renderHostPanel() {
+  const ma = $('muteAllBtn');
+  if (ma) {
+    ma.textContent = roomMeta.mutedAll ? '解除全员闭麦' : '全员闭麦';
+    ma.classList.toggle('on', !!roomMeta.mutedAll);
+    ma.disabled = !myPerms.canMuteAll;
+  }
+  const lk = $('lockBtn');
+  if (lk) {
+    lk.textContent = roomMeta.locked ? '关闭等候席' : '开启等候席';
+    lk.classList.toggle('on', !!roomMeta.locked);
+    lk.disabled = !myPerms.canLock;
+  }
+  const eh = $('everyoneHostBtn');
+  if (eh) {
+    eh.textContent = roomMeta.everyoneHost ? '取消全员主持人' : '全员主持人';
+    eh.classList.toggle('on', !!roomMeta.everyoneHost);
+    eh.disabled = myRole !== 'owner';
+  }
+  if ($('lowerHandsBtn')) $('lowerHandsBtn').disabled = !myPerms.canMuteAll;
+
+  // 等候席
+  const wb = $('waitBlock'), wl = $('waitList');
+  if (wb) wb.hidden = !waitingList.length;
+  if (wl) {
+    wl.innerHTML = waitingList.map((w) => `
+      <div class="wait-item" data-wid="${escapeHtml(w.id)}">
+        <span class="wi-name">${escapeHtml(w.name)}</span>
+        <button class="admit" data-wact="admit" data-wid="${escapeHtml(w.id)}">放行</button>
+        <button class="deny" data-wact="deny" data-wid="${escapeHtml(w.id)}">拒绝</button>
+      </div>`).join('') || '<div class="wait-empty">没有人在等候</div>';
+  }
+
+  // 成员列表
+  const hp = $('hostPeople');
+  if (hp) {
+    const items = [];
+    items.push({ id: 'tile-local', pid: selfId, name: myName + '（我）', role: myRole });
+    peers.forEach((p, id) => items.push({ id, pid: id, name: p.name, role: roleMap.get(id) || 'member' }));
+    hp.innerHTML = items.map((it) => {
+      const muted = it.pid === selfId ? !micOn : !!(peers.get(it.pid) && peers.get(it.pid).state && !peers.get(it.pid).state.mic);
+      const camOff = it.pid === selfId ? !camOn : !!(peers.get(it.pid) && peers.get(it.pid).state && !peers.get(it.pid).state.cam);
+      const role = it.role || 'member';
+      return `<button class="hp-item" data-mid="${escapeHtml(it.pid || '')}" ${it.pid === selfId ? 'data-self="1"' : ''}>
+        <span class="hp-av ${avClass(it.name, 0)}">${escapeHtml(avatarText(it.name))}</span>
+        <span class="hp-name">${escapeHtml(it.name)}</span>
+        <span class="hp-role">${ROLE_TEXT[role] || '成员'}</span>
+        <span class="hp-flags">
+          ${muted ? '<svg class="muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M4 4l16 16"/></svg>' : ''}
+          ${camOff ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/><path d="M3 3l18 18"/></svg>' : ''}
+        </span>
+      </button>`;
+    }).join('');
+  }
+}
+
+// ---------- 单个成员管理 ----------
+function openMemberSheet(id) {
+  msTarget = id;
+  const sheet = $('memberSheet');
+  if (!sheet) return;
+  renderMemberSheet();
+  sheet.classList.add('show');
+  if ($('sheetMask')) $('sheetMask').classList.add('show');
+}
+
+function renderMemberSheet() {
+  if (!msTarget) return;
+  const isSelf = msTarget === selfId;
+  const p = peers.get(msTarget);
+  const name = isSelf ? myName + '（我）' : (p ? p.name : '成员');
+  const role = isSelf ? myRole : (roleMap.get(msTarget) || 'member');
+  const st = isSelf ? { mic: micOn, cam: camOn } : (p && p.state ? p.state : { mic: true, cam: true });
+
+  if ($('msTitle')) $('msTitle').textContent = isSelf ? '我的会议身份' : '成员管理';
+  if ($('msName')) $('msName').textContent = name;
+  if ($('msRole')) $('msRole').textContent = ROLE_TEXT[role] || '成员';
+  const av = $('msAvatar');
+  if (av) { av.className = 'ms-avatar ' + avClass(name, 0); av.textContent = avatarText(name); }
+
+  const box = $('msActions');
+  if (!box) return;
+  if (isSelf) {
+    box.innerHTML = '<div class="ma-none">要管理别人，点开会中名单里的其他成员。房主可以把主持人转给你。</div>';
+    return;
+  }
+
+  const canManage = myPerms.canMuteOthers && ((myPerms.rank || 0) > (roleMap.get(msTarget) === 'owner' ? 3 : 0));
+  const canKick = myPerms.canKick;
+  const canRole = myPerms.canSetRole;
+  const acts = [];
+
+  if (canManage) {
+    acts.push(st.mic
+      ? { act: 'mute', cls: '', ic: '<path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4"/>', text: '关闭对方麦克风' }
+      : { act: 'unmute', cls: '', ic: '<path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4"/>', text: '打开对方麦克风' });
+    acts.push(st.cam
+      ? { act: 'cam-off', cls: '', ic: '<path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/>', text: '关闭对方摄像头' }
+      : { act: 'cam-on', cls: '', ic: '<path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/>', text: '打开对方摄像头' });
+  }
+  if (canRole && role !== 'owner') {
+    if (role !== 'cohost') acts.push({ act: 'role-cohost', cls: 'primary', ic: '<circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3.2 2.5-5.2 5.5-5.2s5.5 2 5.5 5.2"/><path d="M16 8h5M18.5 5.5v5"/>', text: '设为联席主持人' });
+    if (role !== 'host') acts.push({ act: 'role-host', cls: 'primary', ic: '<circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3.2 2.5-5.2 5.5-5.2s5.5 2 5.5 5.2"/><path d="M17.5 8.5l1.6 1.6 3.4-3.6"/>', text: '设为主持人' });
+    if (role !== 'member') acts.push({ act: 'role-member', cls: '', ic: '<circle cx="12" cy="8" r="3.2"/><path d="M5.5 20c0-3.2 2.7-5.2 6.5-5.2s6.5 2 6.5 5.2"/>', text: '设为普通成员' });
+  }
+  if (myPerms.canTransfer) {
+    acts.push({ act: 'transfer-owner', cls: 'primary', ic: '<path d="M3 12h13M12 7l5 5-5 5"/><path d="M19 4h2v16h-2"/>', text: '把房主转让给他' });
+  }
+  if (canKick) {
+    acts.push({ act: 'kick', cls: 'danger', ic: '<path d="M18 6L6 18M6 6l12 12"/><circle cx="12" cy="12" r="9"/>', text: '移出会议' });
+  }
+
+  box.innerHTML = acts.length
+    ? acts.map((a) => `<button class="ma-btn ${a.cls}" data-mact="${a.act}">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${a.ic}</svg>
+        <span>${a.text}</span>
+      </button>`).join('')
+    : '<div class="ma-none">你的权限不足以管理这个成员。</div>';
+}
+
+function closeMemberSheet() {
+  msTarget = null;
+  if ($('memberSheet')) $('memberSheet').classList.remove('show');
+  if (!$('hostPanel') || !$('hostPanel').classList.contains('show')) {
+    if ($('sheetMask')) $('sheetMask').classList.remove('show');
+  }
 }
 
 async function secureSend(id, obj, opts) {
@@ -956,17 +1340,14 @@ async function startMeeting() {
   if (inMeeting) return;
   let stream = null;
   // 手机同时解码两路视频、还要编码自己这一路，默认 720p 会把中端机直接拖到掉帧
-  const narrow = window.matchMedia('(max-width:760px)').matches;
-  const videoAsk = narrow
-    ? { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15, max: 20 }, facingMode: 'user' }
-    : true;
+  const videoAsk = qualityAsk(prefs.quality);
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true },
       video: videoAsk,
     });
   } catch (err) {
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: videoAsk }); } catch (_) {}
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); } catch (_) {}
   }
   if (!stream) {
     // 无可用设备或未授权：以只看不说模式入会
@@ -979,6 +1360,11 @@ async function startMeeting() {
   camOn = !!cameraTrack && prefs.autoCam;
   if (stream.getAudioTracks().length && !prefs.autoMic) stream.getAudioTracks().forEach((t) => { t.enabled = false; });
   if (cameraTrack && !prefs.autoCam) { cameraTrack.enabled = false; }
+  // 房间已经全员闭麦，迟到的人进来就闭嘴，不用等一条早就发过的指令
+  if (roomMeta.mutedAll && !isTopHost()) {
+    micOn = false;
+    stream.getAudioTracks().forEach((t) => { t.enabled = false; });
+  }
 
   peers.forEach((p, id) => syncMediaToPeer(id));
   buildLocalTile();
@@ -995,14 +1381,21 @@ async function startMeeting() {
   layoutGrid();
   renderMeetPeople();
   startDiagLoop();
+  // 上次开着美颜、这次一进来就继续开，摄像头轨道已经就位
+  if (prefs.beauty && cameraTrack) beautyStart();
 }
 
 function startMeetingTimer() {
   meetingStartedAt = Date.now();
   clearInterval(meetingTimerId);
-  $('meetingTimer').textContent = '00:00';
+  const put = (t) => {
+    if ($('meetingTimer')) $('meetingTimer').textContent = t;
+    // 手机上计时器挪到了顶栏，两处一起写，桌面端那个只是显示不出来
+    if ($('timerChip')) $('timerChip').textContent = t;
+  };
+  put('00:00');
   meetingTimerId = setInterval(() => {
-    $('meetingTimer').textContent = fmtDur(Date.now() - meetingStartedAt);
+    put(fmtDur(Date.now() - meetingStartedAt));
   }, 1000);
 }
 
@@ -1027,7 +1420,9 @@ function layoutGrid() {
     rows = Math.ceil(n / cols);
   } else if (n <= 1) { cols = 1; rows = 1; }
   else if (n === 2) { cols = 2; rows = 1; }
-  else if (n <= 4) { cols = 2; rows = 2; }
+  // 三个人走 2+1：上排两人、下面一个人居中，比并成一排的细长条好看
+  else if (n === 3) { cols = 2; rows = 2; }
+  else if (n === 4) { cols = 2; rows = 2; }
   else if (n <= 6) { cols = 3; rows = 2; }
   else { cols = 3; rows = 3; }
   grid.dataset.count = String(n);
@@ -1071,8 +1466,9 @@ function buildLocalTile() {
     <div class="tile-label">${escapeHtml(myName)}（我）</div>
     <div class="tile-flags"></div>`;
   grid.appendChild(tile);
-  tile.querySelector('video').srcObject = localStream;
-  tile.querySelector('video').play().catch(() => {});
+  tile.classList.toggle('mirror', !!prefs.mirror);
+  // 有美颜时本地预览也要看到处理后的画面，不然自己看到的和别人看到的不一样
+  renderLocalPreview();
   updateTileFlags();
   layoutGrid();
   renderMeetPeople();
@@ -1182,6 +1578,8 @@ async function stopShare() {
 function hangup() {
   if (theaterMode) toggleTheater(false, true);
   if (screenStream) { screenStream.getTracks().forEach((t) => t.stop()); screenStream = null; sharing = false; }
+  // 美颜管线先拆，否则它还会攥着摄像头轨道一直画
+  if (beautyOn || beautyTrack || beautyRaf) beautyStop();
   if (localStream) localStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
   localStream = null; cameraTrack = null; inMeeting = false;
   handRaised = false;
@@ -1251,9 +1649,23 @@ document.addEventListener('keydown', (e) => {
 
 function toggleMic() {
   if (!inMeeting) return;
-  micOn = !micOn;
-  if (localStream) localStream.getAudioTracks().forEach((t) => (t.enabled = micOn));
-  updateCtrlBtns(); broadcastMediaState(); updateTileFlags();
+  if (!micOn) {
+    // 主持人全员闭麦期间，成员不能自己开麦，只能申请；否则这个功能形同虚设
+    if (roomMeta.mutedAll && !isTopHost()) {
+      if (speakReqPending) { toast('已经申请过了，等主持人放行'); return; }
+      if (wsLive()) {
+        try { ws.send(JSON.stringify({ type: 'request-speak' })); } catch {}
+        speakReqPending = true;
+        toast('已向主持人申请发言');
+        refreshHostUI();
+      } else {
+        toast('信令未连接，申请发不出去');
+      }
+      return;
+    }
+  }
+  forceMic(!micOn);
+  if (micOn) speakReqPending = false;
 }
 async function toggleCam() {
   if (!inMeeting) return;
@@ -1307,6 +1719,343 @@ function updateCtrlBtns() {
   $('camBtn').classList.toggle('off', !camOn);
   $('shareBtn').classList.toggle('on', sharing);
   $('raiseBtn').classList.toggle('on', handRaised);
+}
+
+// ---------- 设备管理 ----------
+function qualityAsk(h) {
+  const height = +(h || prefs.quality || 480);
+  return {
+    width: { ideal: Math.round((height * 4) / 3) },
+    height: { ideal: height },
+    frameRate: { ideal: height >= 720 ? 24 : 15, max: 30 },
+    facingMode: 'user',
+  };
+}
+
+function devFallbackLabel(d, i, kind) {
+  if (d.label) return d.label;
+  const base = kind === 'videoinput' ? '摄像头' : kind === 'audioinput' ? '麦克风' : '扬声器';
+  return base + ' ' + (i + 1);
+}
+
+async function refreshDeviceList() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+  let list = [];
+  try { list = await navigator.mediaDevices.enumerateDevices(); } catch { return; }
+  const fill = (selId, kind, saved) => {
+    const el = $(selId);
+    if (!el) return;
+    const items = list.filter((d) => d.kind === kind);
+    const prev = el.value;
+    el.innerHTML = '';
+    const o0 = document.createElement('option');
+    o0.value = ''; o0.textContent = '默认设备';
+    el.appendChild(o0);
+    items.forEach((d, i) => {
+      const o = document.createElement('option');
+      o.value = d.deviceId;
+      o.textContent = devFallbackLabel(d, i, kind);
+      el.appendChild(o);
+    });
+    const want = saved || prev || '';
+    if (want && items.some((d) => d.deviceId === want)) el.value = want;
+  };
+  fill('camSelect', 'videoinput', prefs.camId);
+  fill('micSelect', 'audioinput', prefs.micId);
+  fill('spkSelect', 'audiooutput', prefs.spkId);
+  const canSink = typeof HTMLMediaElement !== 'undefined'
+    && typeof HTMLMediaElement.prototype.setSinkId === 'function';
+  const spk = $('spkSelect');
+  if (spk) spk.disabled = !canSink;
+  if ($('spkHint')) {
+    $('spkHint').textContent = canSink
+      ? '只改变你自己听到的声音，别人不受影响。'
+      : '这个浏览器不允许指定音频输出，声音会走系统默认设备。';
+  }
+}
+
+function localPreviewStream() {
+  if (sharing && screenStream) return screenStream;
+  if (beautyOn && beautyStream) return beautyStream;
+  return localStream;
+}
+
+function renderLocalPreview() {
+  const v = document.querySelector('#tile-local video');
+  if (!v) return;
+  const s = localPreviewStream();
+  if (v.srcObject !== s) { v.srcObject = s; v.play().catch(() => {}); }
+}
+
+async function switchCamera(id) {
+  prefs.camId = id || ''; savePrefs();
+  if (!inMeeting) return;
+  let track = null;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({
+      video: Object.assign({}, qualityAsk(), id ? { deviceId: { exact: id } } : {}),
+    });
+    track = s.getVideoTracks()[0];
+  } catch { toast('这个摄像头打不开，先看看系统权限'); return; }
+  if (!track) { toast('没拿到摄像头画面'); return; }
+  const old = cameraTrack;
+  cameraTrack = track;
+  track.enabled = camOn;
+  if (!localStream) localStream = new MediaStream();
+  if (old) {
+    try { old.stop(); } catch {}
+    try { localStream.removeTrack(old); } catch {}
+  }
+  localStream.addTrack(track);
+  // 美颜管线跟着换源，否则还在画上一个摄像头的画面
+  if (beautyOn) beautyAttachSource();
+  peers.forEach((p, pid) => syncMediaToPeer(pid));
+  renderLocalPreview();
+  updateTileFlags();
+  toast('摄像头已切换');
+}
+
+async function switchMic(id) {
+  prefs.micId = id || ''; savePrefs();
+  if (!inMeeting) return;
+  let track = null;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({
+      audio: Object.assign(
+        { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        id ? { deviceId: { exact: id } } : {}
+      ),
+    });
+    track = s.getAudioTracks()[0];
+  } catch { toast('这个麦克风打不开，先看看系统权限'); return; }
+  if (!track) { toast('没拿到麦克风'); return; }
+  const old = localStream ? localStream.getAudioTracks()[0] : null;
+  if (old) {
+    try { old.stop(); } catch {}
+    try { localStream.removeTrack(old); } catch {}
+  }
+  if (!localStream) localStream = new MediaStream();
+  track.enabled = micOn;
+  localStream.addTrack(track);
+  peers.forEach((p, pid) => syncMediaToPeer(pid));
+  renderLocalPreview();
+  toast('麦克风已切换');
+}
+
+async function switchSpeaker(id) {
+  prefs.spkId = id || ''; savePrefs();
+  if (typeof HTMLMediaElement === 'undefined'
+    || typeof HTMLMediaElement.prototype.setSinkId !== 'function') {
+    toast('这个浏览器不支持指定音频输出');
+    return;
+  }
+  const vids = [...document.querySelectorAll('#videoGrid video')].filter((v) => !v.closest('#tile-local'));
+  let ok = 0;
+  for (const v of vids) {
+    try { await v.setSinkId(id || ''); ok++; } catch {}
+  }
+  toast(ok ? '声音输出已切换' : '系统不允许切换输出设备');
+}
+
+async function applyQuality(q) {
+  prefs.quality = +q; savePrefs();
+  document.querySelectorAll('#qualitySeg .seg-item').forEach((b) => {
+    b.classList.toggle('active', +b.dataset.q === +q);
+  });
+  if (!cameraTrack) return;
+  const ask = qualityAsk(q);
+  try {
+    await cameraTrack.applyConstraints({ width: ask.width, height: ask.height, frameRate: ask.frameRate });
+  } catch {
+    toast('这个摄像头不支持该清晰度，已尽量接近');
+  }
+}
+
+function applyMirror(on) {
+  prefs.mirror = !!on; savePrefs();
+  const t = $('tile-local');
+  if (t) t.classList.toggle('mirror', !!on);
+  const sw = $('mirrorSwitch');
+  if (sw) sw.classList.toggle('on', !!on);
+}
+
+// ---------- 美颜（全部在本机画布上完成，画面不出设备） ----------
+// 管线状态在文件顶部统一声明，这里只放实现
+
+function beautySupported() {
+  try {
+    return typeof document.createElement('canvas').captureStream === 'function';
+  } catch { return false; }
+}
+
+function beautyLevels() {
+  return {
+    s: Math.max(0, Math.min(100, +prefs.smooth || 0)) / 100,
+    b: Math.max(0, Math.min(100, +prefs.bright || 0)) / 100,
+    t: Math.max(0, Math.min(100, +prefs.tone || 0)) / 100,
+  };
+}
+
+function beautySize() {
+  const st = (cameraTrack && cameraTrack.getSettings) ? cameraTrack.getSettings() : {};
+  let w = st.width || 640;
+  let h = st.height || 480;
+  // 处理尺寸压到 640 宽：手机编码器实际也就发这么大，画布再大纯属白烧电
+  const cap = 640;
+  if (w > cap) { h = Math.round((h * cap) / w); w = cap; }
+  return { w: Math.max(2, w - (w % 2)), h: Math.max(2, h - (h % 2)) };
+}
+
+function beautyAttachSource() {
+  if (!beautyVideo || !cameraTrack) return;
+  beautyVideo.srcObject = new MediaStream([cameraTrack]);
+  beautyVideo.play().catch(() => {});
+  if (beautyCanvas) {
+    const { w, h } = beautySize();
+    if (beautyCanvas.width !== w || beautyCanvas.height !== h) {
+      beautyCanvas.width = w;
+      beautyCanvas.height = h;
+    }
+  }
+}
+
+function paintBeauty() {
+  if (!beautyCtx || !beautyVideo || beautyVideo.readyState < 2) return;
+  const w = beautyCanvas.width;
+  const h = beautyCanvas.height;
+  const lv = beautyLevels();
+  const ctx = beautyCtx;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  const bright = (1 + lv.b * 0.26).toFixed(3);
+  const sat = (1 + lv.t * 0.14).toFixed(3);
+  // 1) 柔化层：磨皮强度直接换算成模糊半径
+  ctx.filter = lv.s > 0.02
+    ? 'blur(' + (lv.s * 5).toFixed(2) + 'px) brightness(' + bright + ') saturate(' + sat + ')'
+    : 'brightness(' + bright + ') saturate(' + sat + ')';
+  ctx.drawImage(beautyVideo, 0, 0, w, h);
+  // 2) 把清晰画面按比例压回去，留住眼睛眉毛的边，别整张糊成面团
+  if (lv.s > 0.02) {
+    ctx.filter = 'none';
+    ctx.globalAlpha = 0.55 - lv.s * 0.35;
+    ctx.drawImage(beautyVideo, 0, 0, w, h);
+    ctx.globalAlpha = 1;
+  }
+  // 3) 红润：极淡的暖色，soft-light 只改色不改明暗结构
+  if (lv.t > 0.02) {
+    ctx.filter = 'none';
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = 0.22 * lv.t;
+    ctx.fillStyle = '#ff7d63';
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+  }
+}
+
+function beautyTick(now) {
+  beautyRaf = requestAnimationFrame(beautyTick);
+  if (now - beautyFrameAt < 1000 / BEAUTY_FPS) return;
+  beautyFrameAt = now;
+  paintBeauty();
+}
+
+async function beautyStart() {
+  if (!beautySupported()) { toast('这个浏览器内核不支持本机美颜，画面保持原样'); syncBeautyUI(); return false; }
+  if (!cameraTrack) { toast('先打开摄像头再开美颜'); syncBeautyUI(); return false; }
+  if (!beautyVideo) {
+    beautyVideo = document.createElement('video');
+    beautyVideo.muted = true;
+    beautyVideo.defaultMuted = true;
+    beautyVideo.playsInline = true;
+    beautyVideo.setAttribute('playsinline', '');
+    beautyVideo.autoplay = true;
+    beautyVideo.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.body.appendChild(beautyVideo);
+  }
+  beautyVideo.srcObject = new MediaStream([cameraTrack]);
+  try { await beautyVideo.play(); } catch {}
+  // 等首帧，否则新流可能先送出几帧黑场
+  await new Promise((resolve) => {
+    if (beautyVideo.videoWidth) return resolve();
+    const t = setTimeout(resolve, 900);
+    beautyVideo.onloadedmetadata = () => { clearTimeout(t); resolve(); };
+  });
+  const { w, h } = beautySize();
+  if (!beautyCanvas) {
+    beautyCanvas = document.createElement('canvas');
+    beautyCtx = beautyCanvas.getContext('2d');
+  }
+  beautyCanvas.width = w;
+  beautyCanvas.height = h;
+  beautyStream = beautyCanvas.captureStream(BEAUTY_FPS);
+  beautyTrack = beautyStream.getVideoTracks()[0];
+  beautyOn = true;
+  paintBeauty();
+  if (beautyRaf) cancelAnimationFrame(beautyRaf);
+  beautyFrameAt = 0;
+  beautyRaf = requestAnimationFrame(beautyTick);
+  peers.forEach((p, pid) => syncMediaToPeer(pid));
+  renderLocalPreview();
+  syncBeautyUI();
+  return true;
+}
+
+function beautyStop() {
+  beautyOn = false;
+  if (beautyRaf) { cancelAnimationFrame(beautyRaf); beautyRaf = 0; }
+  if (beautyTrack) { try { beautyTrack.stop(); } catch {} beautyTrack = null; }
+  beautyStream = null;
+  if (beautyVideo) { try { beautyVideo.pause(); beautyVideo.srcObject = null; } catch {} }
+  peers.forEach((p, pid) => syncMediaToPeer(pid));
+  renderLocalPreview();
+  syncBeautyUI();
+}
+
+async function setBeauty(on) {
+  if (!on) { beautyStop(); return false; }
+  return beautyStart();
+}
+
+function syncBeautyUI() {
+  const sw = $('beautySwitch');
+  if (sw) {
+    sw.classList.toggle('on', !!beautyOn);
+    sw.disabled = !beautySupported();
+  }
+  if ($('beautyHint')) {
+    $('beautyHint').textContent = !beautySupported()
+      ? '这个浏览器内核不做本机画面处理（iOS 上的 Safari 内核就是这样），所以保持原始画面。'
+      : (beautyOn
+        ? '正在本机处理中，别人看到的就是这个效果；处理尺寸 640 宽，省电也够清。'
+        : '关闭时用原始摄像头画面，几乎不占额外算力。');
+  }
+  [['smooth', 'smoothRange', 'smoothVal'], ['bright', 'brightRange', 'brightVal'], ['tone', 'toneRange', 'toneVal']]
+    .forEach(([key, rid, vid]) => {
+      const r = $(rid);
+      const v = $(vid);
+      const n = prefs[key] == null ? 0 : prefs[key];
+      if (r) r.value = String(n);
+      if (v) v.textContent = String(n);
+    });
+}
+
+function openDevicePanel(force) {
+  const el = $('devicePanel');
+  if (!el) return;
+  const open = typeof force === 'boolean' ? force : !el.classList.contains('show');
+  if (open) refreshDeviceList();
+  el.classList.toggle('show', open);
+  if ($('sheetMask')) $('sheetMask').classList.toggle('show', open);
+}
+
+function openBeautyPanel(force) {
+  const el = $('beautyPanel');
+  if (!el) return;
+  const open = typeof force === 'boolean' ? force : !el.classList.contains('show');
+  if (open) syncBeautyUI();
+  el.classList.toggle('show', open);
+  if ($('sheetMask')) $('sheetMask').classList.toggle('show', open);
 }
 
 // ---------- 会议内消息 ----------
@@ -2434,6 +3183,102 @@ $('fullBtn').onclick = () => toggleTheater();
 $('sideToggleBtn').onclick = () => $('meetingGrid').classList.toggle('side-hidden');
 $('micBtn').onclick = toggleMic;
 $('camBtn').onclick = toggleCam;
+
+// ---- 会议管理事件 ----
+if ($('hostBtn')) $('hostBtn').onclick = () => openHostPanel();
+if ($('hostClose')) $('hostClose').onclick = () => openHostPanel(false);
+if ($('msClose')) $('msClose').onclick = closeMemberSheet;
+if ($('waitBtn')) $('waitBtn').onclick = () => openHostPanel(true);
+if ($('muteAllBtn')) $('muteAllBtn').onclick = () => {
+  sendHost(roomMeta.mutedAll ? 'unmute-all' : 'mute-all');
+};
+if ($('lowerHandsBtn')) $('lowerHandsBtn').onclick = () => sendHost('lower-all-hands');
+if ($('lockBtn')) $('lockBtn').onclick = () => sendHost('lock', { value: !roomMeta.locked });
+if ($('everyoneHostBtn')) $('everyoneHostBtn').onclick = () => sendHost('everyone-host', { value: !roomMeta.everyoneHost });
+if ($('admitAllBtn')) $('admitAllBtn').onclick = () => sendHost('admit-all');
+if ($('speakReqBtn')) $('speakReqBtn').onclick = () => {
+  if (speakReqPending) { toast('已经申请过了'); return; }
+  if (!wsLive()) { toast('信令未连接'); return; }
+  try { ws.send(JSON.stringify({ type: 'request-speak' })); } catch {}
+  speakReqPending = true;
+  toast('已向主持人申请发言');
+  refreshHostUI();
+};
+
+// 等候席逐条放行/拒绝
+if ($('waitList')) $('waitList').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-wact]');
+  if (!b) return;
+  sendHost(b.dataset.wact, { target: b.dataset.wid });
+});
+
+// 控制台里的成员条目 → 打开单人管理
+if ($('hostPeople')) $('hostPeople').addEventListener('click', (e) => {
+  const it = e.target.closest('.hp-item');
+  if (!it) return;
+  openMemberSheet(it.dataset.mid);
+});
+
+// 单人管理动作
+if ($('msActions')) $('msActions').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-mact]');
+  if (!b || !msTarget) return;
+  const act = b.dataset.mact;
+  if (act === 'kick') {
+    if (!confirm('确定把「' + ((peers.get(msTarget) || {}).name || '这个人') + '」移出会议吗？')) return;
+    sendHost('kick', { target: msTarget });
+  } else if (act === 'transfer-owner') {
+    if (!confirm('转让房主后，你将成为普通主持人，确定吗？')) return;
+    sendHost('transfer-owner', { target: msTarget });
+  } else if (act.startsWith('role-')) {
+    sendHost('set-role', { target: msTarget, role: act.slice(5) });
+  } else {
+    sendHost(act, { target: msTarget });
+  }
+  closeMemberSheet();
+});
+
+if ($('wvCancel')) $('wvCancel').onclick = () => {
+  showWaiting(false);
+  try { if (ws) { ws.onclose = null; ws.close(); } } catch {}
+  backToForm('已离开等候席');
+};
+
+// ---- 设备与画面美化 ----
+if ($('devBtn')) $('devBtn').onclick = () => openDevicePanel();
+if ($('deviceClose')) $('deviceClose').onclick = () => openDevicePanel(false);
+if ($('beautyBtn')) $('beautyBtn').onclick = () => openBeautyPanel();
+if ($('beautyClose')) $('beautyClose').onclick = () => openBeautyPanel(false);
+if ($('camSelect')) $('camSelect').onchange = (e) => switchCamera(e.target.value);
+if ($('micSelect')) $('micSelect').onchange = (e) => switchMic(e.target.value);
+if ($('spkSelect')) $('spkSelect').onchange = (e) => switchSpeaker(e.target.value);
+if ($('qualitySeg')) $('qualitySeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-q]');
+  if (b) applyQuality(b.dataset.q);
+});
+if ($('mirrorSwitch')) $('mirrorSwitch').onclick = () => applyMirror(!prefs.mirror);
+if ($('beautySwitch')) $('beautySwitch').onclick = async () => {
+  await setBeauty(!beautyOn);
+  prefs.beauty = !!beautyOn;
+  savePrefs();
+};
+[['smoothRange', 'smooth', 'smoothVal'], ['brightRange', 'bright', 'brightVal'], ['toneRange', 'tone', 'toneVal']]
+  .forEach(([rid, key, vid]) => {
+    const r = $(rid);
+    if (!r) return;
+    r.addEventListener('input', () => {
+      prefs[key] = +r.value;
+      savePrefs();
+      if ($(vid)) $(vid).textContent = String(prefs[key]);
+      if (beautyOn) paintBeauty();
+    });
+  });
+
+// 遮罩点击关闭所有浮层
+if ($('sheetMask')) $('sheetMask').addEventListener('click', () => {
+  openSettings(false); openHostPanel(false); closeMemberSheet();
+  openDevicePanel(false); openBeautyPanel(false);
+});
 $('shareBtn').onclick = toggleShare;
 $('raiseBtn').onclick = toggleRaise;
 $('encBtn').onclick = () => setEncryption(!transportEncrypt);
@@ -2445,6 +3290,12 @@ $('meetChatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') {
 
 initDragDrop();
 restore();
+// 进会前先把设备面板里的开关、画质档位对齐到上次的选择
+applyMirror(prefs.mirror);
+document.querySelectorAll('#qualitySeg .seg-item').forEach((b) => {
+  b.classList.toggle('active', +b.dataset.q === +(prefs.quality || 480));
+});
+syncBeautyUI();
 
 // 分享链接里带 ?hub=https://你的域名，对方打开即配置好地址簿
 (function hubFromUrl() {

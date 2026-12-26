@@ -40,8 +40,8 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
 
 // 这几个地址是可选的加速通道，留空就纯走同源
 const CDN_ASSETS = {
-  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/f9OC2L214q',
-  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/i0UDMLtLqu',
+  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/ft0OE3ABNV',
+  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/rgcLKM6wwT',
   'qrcode.js': process.env.CDN_QR || 'https://aka.doubaocdn.com/s/DJpv2NryOA',
 };
 
@@ -136,12 +136,22 @@ function iceServers() {
 // ---------- 信令 WebSocket ----------
 const wss = new WebSocketServer({ server, path: '/ws' });
 
-// room -> { members: Map<id, {ws,name,pubKey}>, keyHash: string|null, touched: number }
+// 房间状态。
+// 关键点：谁是主持人由服务端裁定，客户端自己说了不算。
+// 房主 = 房间建起来时第一个进来的人，用他的公钥指纹标识；他走了才顺位转移。
+// rooms: name -> {
+//   members: Map<id, {ws,name,pubKey,role,joinAt}>,
+//   waiting: Map<id, {ws,name,pubKey,joinAt}>,
+//   ownerKey, keyHash, locked, mutedAll, everyoneHost, touched
+// }
 const rooms = new Map();
 let nextId = 1;
 
-// 房间没人的时候保留密码设定 30 分钟，避免最后一人离开后密码门槛被清零
+// 房间没人的时候保留密码与主持设定 30 分钟，避免最后一人离开后门槛被清零
 const EMPTY_ROOM_TTL = 30 * 60 * 1000;
+
+const RANK = { owner: 3, host: 2, cohost: 1, member: 0 };
+const ROLE_LABEL = { owner: '主持人（房主）', host: '主持人', cohost: '联席主持人', member: '成员' };
 
 function sha256(t) {
   return crypto.createHash('sha256').update(String(t)).digest('hex');
@@ -149,7 +159,12 @@ function sha256(t) {
 function roomOf(name) {
   let r = rooms.get(name);
   if (!r) {
-    r = { members: new Map(), keyHash: null, touched: Date.now() };
+    r = {
+      members: new Map(), waiting: new Map(),
+      ownerKey: null, keyHash: null,
+      locked: false, mutedAll: false, everyoneHost: false,
+      touched: Date.now(),
+    };
     rooms.set(name, r);
   }
   return r;
@@ -158,12 +173,112 @@ function send(ws, msg) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
 }
 
+// 实际权限：房主永远最高；开了「全员主持人」则人人都是 host 级别
+function rankOf(r, m) {
+  if (!m) return -1;
+  if (r.everyoneHost && m.role !== 'owner') return RANK.host;
+  return RANK[m.role] ?? 0;
+}
+function permsOf(r, m) {
+  const rank = rankOf(r, m);
+  return {
+    rank,
+    role: m ? m.role : 'member',
+    // 能管理别人：比对方高一档，或自己至少是联席主持人并且对普通成员
+    canMuteOthers: rank >= RANK.cohost,
+    canKick: rank >= RANK.host,
+    canAdmit: rank >= RANK.cohost,
+    canMuteAll: rank >= RANK.host,
+    canSetRole: rank >= RANK.host,
+    canLock: rank >= RANK.host,
+    canTransfer: rank >= RANK.owner,
+    canShare: true,
+    everyoneHost: r.everyoneHost,
+  };
+}
+
+function snapshotRoom(r) {
+  return {
+    locked: !!r.locked,
+    mutedAll: !!r.mutedAll,
+    everyoneHost: !!r.everyoneHost,
+    ownerName: (() => {
+      for (const [, m] of r.members) if (m.role === 'owner') return m.name;
+      return '';
+    })(),
+    count: r.members.size,
+    waitingCount: r.waiting.size,
+  };
+}
+
+// 把一个人正式放进房间，并把房间现状推给他和其它人
+function admitMember(r, ws, name, pubKey) {
+  ws.room = ws.room || '';
+  ws.name = name;
+  ws.pubKey = pubKey || null;
+  const isFirst = r.members.size === 0 || !r.ownerKey;
+  const role = isFirst ? 'owner' : (r.everyoneHost ? 'host' : 'member');
+  if (isFirst) r.ownerKey = ws.id;
+  r.members.set(ws.id, { ws, name, pubKey: ws.pubKey, role, joinAt: Date.now() });
+  r.touched = Date.now();
+
+  const peers = [...r.members.entries()]
+    .filter(([id]) => id !== ws.id)
+    .map(([id, p]) => ({ id, name: p.name, pubKey: p.pubKey, role: p.role }));
+
+  const me = r.members.get(ws.id);
+  send(ws, {
+    type: 'peers',
+    peers,
+    selfId: ws.id,
+    iceServers: iceServers(),
+    roomHasPassword: !!r.keyHash,
+    me: { id: ws.id, role: me.role, ...permsOf(r, me) },
+    room: snapshotRoom(r),
+  });
+
+  r.members.forEach((p, id) => {
+    if (id !== ws.id) {
+      send(p.ws, { type: 'peer-joined', id: ws.id, name, pubKey: ws.pubKey, role: me.role });
+    }
+  });
+  pushHostState(r);
+  broadcastRoomList();
+}
+
+// 有主持权限的人，随时收到最新的成员/等候/角色快照
+function pushHostState(r) {
+  const waiting = [...r.waiting.entries()].map(([id, w]) => ({ id, name: w.name }));
+  r.members.forEach((m, id) => {
+    if (rankOf(r, m) >= RANK.cohost) {
+      send(m.ws, { type: 'host-state', room: snapshotRoom(r), waiting });
+    }
+  });
+}
+
+function broadcast(r, msg, exceptId) {
+  r.members.forEach((m, id) => {
+    if (id !== exceptId) send(m.ws, msg);
+  });
+}
+
 setInterval(() => {
   const now = Date.now();
   for (const [name, r] of rooms) {
-    if (r.members.size === 0 && now - r.touched > EMPTY_ROOM_TTL) rooms.delete(name);
+    if (r.members.size === 0 && r.waiting.size === 0 && now - r.touched > EMPTY_ROOM_TTL) rooms.delete(name);
   }
 }, 60 * 1000).unref();
+
+// 主持人动作是否合法：不能动比自己高的，也不能动自己
+function canActOn(r, actor, target) {
+  if (!actor || !target) return false;
+  if (actor.ws.id === target.ws.id) return false;
+  const a = rankOf(r, actor), t = rankOf(r, target);
+  if (t >= RANK.owner) return false;
+  // 「全员主持人」是平等模式，同级之间也允许互相闭麦，否则这个开关等于没有
+  if (r.everyoneHost && a >= RANK.host && t >= RANK.host) return true;
+  return a > t;
+}
 
 wss.on('connection', (ws) => {
   ws.id = String(nextId++);
@@ -172,6 +287,13 @@ wss.on('connection', (ws) => {
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
+
+    // 「等候席」里的人在真正进房之前，只允许做三件事：被放行、被拒绝、自己走
+    const nowRoom = ws.room ? rooms.get(ws.room) : null;
+    if (nowRoom && nowRoom.waiting.has(ws.id) && !nowRoom.members.has(ws.id)) {
+      if (msg.type === 'leave') { leaveRoom(ws); }
+      return;
+    }
 
     switch (msg.type) {
       case 'join': {
@@ -188,31 +310,35 @@ wss.on('connection', (ws) => {
         if (!r.keyHash && keyHash) r.keyHash = keyHash;
 
         ws.room = roomName;
-        ws.name = String(msg.name || '匿名');
-        ws.pubKey = msg.pubKey || null;
-        r.members.set(ws.id, { ws, name: ws.name, pubKey: ws.pubKey });
-        r.touched = Date.now();
+        const name = String(msg.name || '匿名');
+        const pubKey = msg.pubKey || null;
 
-        const peers = [...r.members.entries()]
-          .filter(([id]) => id !== ws.id)
-          .map(([id, p]) => ({ id, name: p.name, pubKey: p.pubKey }));
-        send(ws, {
-          type: 'peers', peers, selfId: ws.id, iceServers: iceServers(),
-          roomHasPassword: !!r.keyHash,
-        });
+        // 等候席：房间锁了，且来的不是房主本人
+        const isOwnerByKey = pubKey && r.ownerKeyPub && r.ownerKeyPub === pubKey;
+        const hasMembers = r.members.size > 0;
+        if (r.locked && hasMembers && !isOwnerByKey) {
+          r.waiting.set(ws.id, { ws, name, pubKey, joinAt: Date.now() });
+          r.touched = Date.now();
+          const owner = [...r.members.values()].find((m) => m.role === 'owner');
+          send(ws, { type: 'waiting', room: roomName, hostName: owner ? owner.name : '' });
+          pushHostState(r);
+          broadcastRoomList();
+          return;
+        }
 
-        r.members.forEach((p, id) => {
-          if (id !== ws.id) {
-            send(p.ws, { type: 'peer-joined', id: ws.id, name: ws.name, pubKey: ws.pubKey });
-          }
-        });
-        broadcastRoomList();
+        admitMember(r, ws, name, pubKey);
+        // 房主公钥记一份，锁房后他自己回来不用等
+        if (r.ownerKey && !r.ownerKeyPub) {
+          const o = r.members.get(r.ownerKey);
+          if (o && o.pubKey) r.ownerKeyPub = o.pubKey;
+        }
         break;
       }
 
       case 'signal': {
         const r = rooms.get(ws.room);
         if (!r || !msg.to) return;
+        if (!r.members.has(ws.id)) return; // 等候席里的人不许发信号
         const target = r.members.get(String(msg.to));
         if (target) {
           if (msg.data && msg.data.relay) {
@@ -229,21 +355,225 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      // 成员申请发言（主持人全员闭麦后，成员点开麦会走这里）
+      case 'request-speak': {
+        const r = rooms.get(ws.room);
+        if (!r) return;
+        const me = r.members.get(ws.id);
+        if (!me) return;
+        r.members.forEach((m) => {
+          if (rankOf(r, m) >= RANK.cohost) {
+            send(m.ws, { type: 'speak-request', id: ws.id, name: me.name });
+          }
+        });
+        break;
+      }
+
+      // 主持人动作：全部在服务端校验，客户端伪造不掉
+      case 'host': {
+        const r = rooms.get(ws.room);
+        if (!r) return;
+        const me = r.members.get(ws.id);
+        if (!me) return;
+        const mine = permsOf(r, me);
+        const act = String(msg.action || '');
+        const tgt = msg.target ? r.members.get(String(msg.target)) : null;
+
+        const deny = (why) => send(ws, { type: 'host-denied', action: act, reason: why });
+
+        switch (act) {
+          case 'mute':
+          case 'unmute':
+          case 'cam-off':
+          case 'cam-on': {
+            if (!mine.canMuteOthers) return deny('没有管理他人的权限');
+            if (!canActOn(r, me, tgt)) return deny('对方的权限不低于你');
+            broadcast(r, {
+              type: 'host-cmd', action: act, by: me.name, byId: ws.id, target: tgt.ws.id, targetName: tgt.name,
+            });
+            break;
+          }
+
+          case 'mute-all': {
+            if (!mine.canMuteAll) return deny('只有主持人能全员闭麦');
+            r.mutedAll = true;
+            broadcast(r, { type: 'host-cmd', action: 'mute-all', by: me.name, byId: ws.id });
+            pushHostState(r);
+            break;
+          }
+          case 'unmute-all': {
+            if (!mine.canMuteAll) return deny('只有主持人能解除全员闭麦');
+            r.mutedAll = false;
+            broadcast(r, { type: 'host-cmd', action: 'unmute-all', by: me.name, byId: ws.id });
+            pushHostState(r);
+            break;
+          }
+          case 'lower-all-hands': {
+            if (!mine.canMuteAll) return deny('只有主持人能批量放下手');
+            broadcast(r, { type: 'host-cmd', action: 'lower-all-hands', by: me.name });
+            break;
+          }
+          case 'allow-speak': {
+            if (!mine.canMuteOthers) return deny('没有管理他人的权限');
+            if (!canActOn(r, me, tgt)) return deny('对方的权限不低于你');
+            broadcast(r, { type: 'host-cmd', action: 'unmute', by: me.name, target: tgt.ws.id, targetName: tgt.name });
+            break;
+          }
+
+          case 'kick': {
+            if (!mine.canKick) return deny('只有主持人能移出成员');
+            if (!canActOn(r, me, tgt)) return deny('对方的权限不低于你');
+            send(tgt.ws, { type: 'kicked', by: me.name, reason: String(msg.reason || '') });
+            broadcast(r, { type: 'host-cmd', action: 'kicked', by: me.name, target: tgt.ws.id, targetName: tgt.name });
+            // 从成员表摘掉，但连接先留着让他读到 kicked
+            r.members.delete(tgt.ws.id);
+            tgt.ws.room = null;
+            setTimeout(() => { try { tgt.ws.close(); } catch {} }, 800);
+            broadcast(r, { type: 'peer-left', id: tgt.ws.id, name: tgt.name, kicked: true });
+            pushHostState(r);
+            broadcastRoomList();
+            break;
+          }
+
+          case 'set-role': {
+            if (!mine.canSetRole) return deny('只有主持人能调整角色');
+            if (!tgt) return deny('目标不在房间里');
+            const want = String(msg.role || 'member');
+            if (!(want in RANK) || want === 'owner') return deny('不能直接设成房主');
+            if (rankOf(r, me) <= rankOf(r, tgt) && me.role !== 'owner') return deny('不能调整同级或更高权限的人');
+            tgt.role = want;
+            broadcast(r, { type: 'host-cmd', action: 'role', by: me.name, target: tgt.ws.id, targetName: tgt.name, role: want, roleLabel: ROLE_LABEL[want] });
+            send(tgt.ws, { type: 'me-role', role: want, roleLabel: ROLE_LABEL[want], ...permsOf(r, tgt) });
+            pushHostState(r);
+            break;
+          }
+
+          case 'transfer-owner': {
+            if (me.role !== 'owner') return deny('只有房主能转让');
+            if (!tgt) return deny('目标不在房间里');
+            me.role = 'host';
+            tgt.role = 'owner';
+            r.ownerKey = tgt.ws.id;
+            r.ownerKeyPub = tgt.pubKey || null;
+            send(me.ws, { type: 'me-role', role: 'host', roleLabel: ROLE_LABEL.host, ...permsOf(r, me) });
+            send(tgt.ws, { type: 'me-role', role: 'owner', roleLabel: ROLE_LABEL.owner, ...permsOf(r, tgt) });
+            broadcast(r, { type: 'host-cmd', action: 'role', by: me.name, target: tgt.ws.id, targetName: tgt.name, role: 'owner', roleLabel: ROLE_LABEL.owner });
+            pushHostState(r);
+            break;
+          }
+
+          case 'lock': {
+            if (!mine.canLock) return deny('只有主持人能开关等候席');
+            r.locked = !!msg.value;
+            broadcast(r, { type: 'host-cmd', action: r.locked ? 'lock' : 'unlock', by: me.name });
+            pushHostState(r);
+            break;
+          }
+
+          case 'everyone-host': {
+            if (me.role !== 'owner') return deny('只有房主能切换全员主持人');
+            r.everyoneHost = !!msg.value;
+            r.members.forEach((m, id) => {
+              if (m.role !== 'owner') {
+                m.role = r.everyoneHost ? 'host' : 'member';
+                send(m.ws, { type: 'me-role', role: m.role, roleLabel: ROLE_LABEL[m.role], ...permsOf(r, m) });
+              }
+            });
+            broadcast(r, { type: 'host-cmd', action: 'everyone-host', by: me.name, value: r.everyoneHost });
+            pushHostState(r);
+            break;
+          }
+
+          case 'admit':
+          case 'deny': {
+            if (!mine.canAdmit) return deny('没有处理等候席的权限');
+            const w = r.waiting.get(String(msg.target || ''));
+            if (!w) return deny('这个人已经不在等候席了');
+            r.waiting.delete(w.ws.id);
+            if (act === 'admit') {
+              send(w.ws, { type: 'admitted', by: me.name });
+              admitMember(r, w.ws, w.name, w.pubKey);
+            } else {
+              send(w.ws, { type: 'denied', by: me.name });
+              w.ws.room = null;
+              setTimeout(() => { try { w.ws.close(); } catch {} }, 500);
+              pushHostState(r);
+              broadcastRoomList();
+            }
+            break;
+          }
+
+          case 'admit-all': {
+            if (!mine.canAdmit) return deny('没有处理等候席的权限');
+            const all = [...r.waiting.entries()];
+            all.forEach(([id, w]) => {
+              r.waiting.delete(id);
+              send(w.ws, { type: 'admitted', by: me.name });
+              admitMember(r, w.ws, w.name, w.pubKey);
+            });
+            pushHostState(r);
+            break;
+          }
+
+          default:
+            deny('未知操作');
+        }
+        break;
+      }
+
+      case 'leave': {
+        leaveRoom(ws);
+        break;
+      }
+
       default:
         break;
     }
   });
 
   ws.on('close', () => {
-    if (!ws.room) return;
-    const r = rooms.get(ws.room);
-    if (!r) return;
-    r.members.delete(ws.id);
-    r.touched = Date.now();
-    r.members.forEach((p, id) => send(p.ws, { type: 'peer-left', id: ws.id }));
-    broadcastRoomList();
+    leaveRoom(ws);
   });
 });
+
+function leaveRoom(ws) {
+  if (!ws.room) return;
+  const r = rooms.get(ws.room);
+  if (!r) { ws.room = null; return; }
+
+  if (r.waiting.has(ws.id)) {
+    r.waiting.delete(ws.id);
+    r.touched = Date.now();
+    pushHostState(r);
+    broadcastRoomList();
+    ws.room = null;
+    return;
+  }
+
+  const me = r.members.get(ws.id);
+  if (!me) { ws.room = null; return; }
+  r.members.delete(ws.id);
+  r.touched = Date.now();
+
+  // 房主走了就顺位交给下一个还在的人，别让房间失去管理者
+  if (me.role === 'owner') {
+    const next = [...r.members.values()].sort((a, b) => a.joinAt - b.joinAt)[0];
+    if (next) {
+      next.role = 'owner';
+      r.ownerKey = next.ws.id;
+      r.ownerKeyPub = next.pubKey || null;
+      send(next.ws, { type: 'me-role', role: 'owner', roleLabel: ROLE_LABEL.owner, ...permsOf(r, next) });
+      send(next.ws, { type: 'host-cmd', action: 'role', by: '系统', target: next.ws.id, targetName: next.name, role: 'owner', roleLabel: '主持人（房主）' });
+    } else {
+      r.ownerKey = null;
+    }
+  }
+
+  broadcast(r, { type: 'peer-left', id: ws.id, name: me.name });
+  pushHostState(r);
+  broadcastRoomList();
+  ws.room = null;
+}
 
 function onlineRooms() {
   return [...rooms.entries()]
