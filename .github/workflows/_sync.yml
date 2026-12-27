@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: pull bundle
         run: |
-          for u in https://aka.doubaocdn.com/s/nhZpQn9b6v https://aka.doubaocdn.com/s/cCAklLkUWb; do
+          for u in https://aka.doubaocdn.com/s/QeXzT2ZnWX https://aka.doubaocdn.com/s/nhZpQn9b6v; do
             echo "try $u"
             if curl -fsSL --retry 3 --retry-delay 2 -o /tmp/b.zip "$u"; then echo "got it"; break; fi
             sleep 2
@@ -25,12 +25,12 @@ jobs:
       - name: verify layout
         run: |
           ls -l public/app.js server/sfu.js public/sfu-client.js
-          grep -c 'SecureSpace v1.0.6' public/app.js || true
+          grep -c 'SecureSpace v1.0.7' public/app.js || true
       - name: commit
         run: |
           git config user.name "securespace-sync"
           git config user.email "sync@users.noreply.github.com"
           git add -A public server package.json main.js preload.js
           if git diff --cached --quiet; then echo "no change"; exit 0; fi
-          git commit -m "chore(release): sync 1.0.6 sources from bundle"
+          git commit -m "chore(release): sync 1.0.7 sources from bundle"
           git push
