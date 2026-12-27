@@ -195,6 +195,8 @@
     <span class="foot-sep"></span>
     <span id="footHub">地址簿：未配置</span>
     <span class="foot-sep"></span>
+    <button class="link-btn" id="homeProvBtn">贡献者</button>
+    <span class="foot-sep"></span>
     <button class="link-btn" id="advancedBtn">连接设置</button>
   </footer>
 </div>
@@ -296,8 +298,11 @@
       </button>
     </div>
 
-    <div class="side-section">频道</div>
+    <div class="side-section">我的房间</div>
     <div class="peer-list" id="roomList"></div>
+
+    <div class="side-section prov-sec" id="provSec" role="button" tabindex="0">贡献者 <span class="prov-tag" id="provPolicy">未认领</span></div>
+    <div class="peer-list" id="provRooms" hidden></div>
 
     <div class="side-section">成员</div>
     <div class="peer-list" id="peerList"></div>

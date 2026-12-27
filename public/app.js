@@ -1,4 +1,4 @@
-/* SecureSpace v1.0.4
+/* SecureSpace v1.0.5
  * 多人 Mesh · E2EE 群聊 · 分片文件 · 多人会议 · 屏幕共享 · 传输加密开关
  */
 'use strict';
@@ -211,6 +211,10 @@ async function connectSignal() {
     forcedExit = false;   // 新的一次连接，重新开始听角色变化
     setConn(publicWs ? '已连接信令 · 入口可复制' : '已连接信令，等待成员');
     ws.send(JSON.stringify({ type: 'join', room, name: myName, pubKey: myPubB64, roomKey }));
+    rememberRoom(room);
+    startPingLoop();
+    // 认领贡献者：本机同源能自动拿到码，远程用户得手填一次
+    if (provCode) setTimeout(() => claimProvider(provCode), 120);
   };
 
   ws.onmessage = async (ev) => {
@@ -218,6 +222,12 @@ async function connectSignal() {
     try { msg = JSON.parse(ev.data); } catch { return; }
     switch (msg.type) {
       // 大房间模式下服务端转发的消息（聊天、工具事件）。这条路径不加密，服务端可见。
+      case 'pong':
+        if (msg.t) {
+          myRtt = Math.max(1, Date.now() - msg.t);
+          if (myPoolOn) setTimeout(() => { try { setPool(true, true); } catch (e) {} }, 80);
+        }
+        break;
       case 'pool-state':
         applyPoolState(msg);
         break;
@@ -256,6 +266,10 @@ async function connectSignal() {
         refreshHostUI();
         refreshPeerList(); updateConn(); renderFingerprints();
         scheduleHistorySync();
+        rememberRoom(room);
+        loadProviderCode();
+        // 客户端默认就把自己的信令贡献进信令池（可关，选择记在本地）
+        if (prefs.poolOn !== false) setTimeout(() => { if (!myPoolOn) setPool(true, true); }, 600);
         break;
       case 'peer-joined':
         roleMap.set(msg.id, msg.role || 'member');
@@ -318,6 +332,92 @@ async function connectSignal() {
         break;
       case 'rooms':
         renderRoomList(msg.rooms);
+        break;
+
+      // ---- 房间归属 ----
+      case 'room-created':
+        rememberRoom(msg.room);
+        break;
+      case 'room-missing': {
+        // 房间不存在。按贡献者定的策略分三种结果，绝不偷偷替人建一个。
+        entering = false;
+        const pol = msg.policy;
+        backToForm('');   // 先退回表单页，弹窗叠在上面；不要在空会议界面里跟人说这个
+        if (pol === 'closed') {
+          showErr('joinErr', '此房间不存在，请检查是否输错房间号');
+          break;
+        }
+        openSheet({
+          title: '房间 ' + msg.room + ' 不存在',
+          html: '<div class="ms" style="font-size:13px;line-height:1.7">这个房间号还没有人建。<br>可以现在向房主申请创建，批下来就直接进来。</div>',
+          actions: [
+            { label: '向房主申请创建', onClick: () => {
+              closeSheet();
+              try { ws.send(JSON.stringify({ type: 'apply-create', room: msg.room, name: myName })); } catch (e) {}
+              showErr('joinErr', '房间号不存在，已向房主申请创建');
+            } },
+            { label: '取消', onClick: () => { closeSheet(); backToForm(''); } },
+          ],
+        });
+        break;
+      }
+      case 'apply-sent':
+        toast('已提交申请，等房主批准');
+        break;
+      case 'apply-approved':
+        closeSheet();
+        toast('申请已通过，正在进入房间');
+        setTimeout(() => { if ($('joinRoomInput')) $('joinRoomInput').value = msg.room; enterRoom(true); }, 300);
+        break;
+      case 'apply-denied':
+        closeSheet();
+        backToForm('房主拒绝了这次创建申请');
+        break;
+      case 'room-destroyed':
+        if (msg.room === room) {
+          forgetRoom(msg.room);
+          forcedExit = true;
+          backToForm('房间已被' + (msg.by || '房主') + '删除');
+        } else {
+          forgetRoom(msg.room);
+          renderMyRooms();
+        }
+        break;
+      case 'room-provider':
+        provRoomList = provRoomList.filter((r) => r.room !== msg.room);
+        renderProviderBox();
+        toast('房间 ' + msg.room + ' 已交给「' + msg.name + '」');
+        break;
+      case 'provider-ok':
+        isProvider = true;
+        provName = msg.name || '';
+        provPolicy = msg.policy || 'apply';
+        provRoomList = Array.isArray(msg.rooms) ? msg.rooms : [];
+        provApplies = Array.isArray(msg.applies) ? msg.applies : provApplies;
+        renderProviderBox();
+        toast('你已是贡献者');
+        break;
+      case 'provider-bad':
+        isProvider = false;
+        try { localStorage.removeItem('ss_prov_code'); } catch {}
+        toast('贡献者码不对');
+        break;
+      case 'provider-rooms':
+        provPolicy = msg.policy || provPolicy;
+        provRoomList = Array.isArray(msg.rooms) ? msg.rooms : [];
+        renderProviderBox();
+        break;
+      case 'apply-in':
+        provApplies.push({ id: msg.id, room: msg.room, name: msg.name, at: msg.at });
+        renderProviderBox();
+        toast('「' + msg.name + '」申请创建房间 ' + msg.room);
+        break;
+      case 'apply-out':
+        provApplies = provApplies.filter((a) => a.id !== msg.id);
+        renderProviderBox();
+        break;
+      case 'host-denied':
+        toast(msg.msg || '这个操作不被允许');
         break;
       case 'join-rejected': {
         const reason = msg.reason === 'password' ? '频道密码不正确' : '无法加入该频道';
@@ -681,7 +781,7 @@ let waitingList = [];
 let speakReqPending = false;
 let msTarget = null;            // 成员面板当前对象
 
-const ROLE_TEXT = { owner: '主持人（房主）', host: '主持人', cohost: '联席主持人', member: '成员' };
+const ROLE_TEXT = { owner: '房主', host: '管理员', cohost: '协管', member: '成员' };
 
 function isHostish() { return (myPerms.rank || 0) >= 1; }
 function isTopHost() { return (myPerms.rank || 0) >= 2; }
@@ -954,12 +1054,21 @@ function renderMemberSheet() {
       : { act: 'cam-on', cls: '', ic: '<path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/>', text: '打开对方摄像头' });
   }
   if (canRole && role !== 'owner') {
-    if (role !== 'cohost') acts.push({ act: 'role-cohost', cls: 'primary', ic: '<circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3.2 2.5-5.2 5.5-5.2s5.5 2 5.5 5.2"/><path d="M16 8h5M18.5 5.5v5"/>', text: '设为联席主持人' });
-    if (role !== 'host') acts.push({ act: 'role-host', cls: 'primary', ic: '<circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3.2 2.5-5.2 5.5-5.2s5.5 2 5.5 5.2"/><path d="M17.5 8.5l1.6 1.6 3.4-3.6"/>', text: '设为主持人' });
-    if (role !== 'member') acts.push({ act: 'role-member', cls: '', ic: '<circle cx="12" cy="8" r="3.2"/><path d="M5.5 20c0-3.2 2.7-5.2 6.5-5.2s6.5 2 6.5 5.2"/>', text: '设为普通成员' });
+    if (role !== 'host') acts.push({ act: 'role-host', cls: 'primary', ic: '<circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3.2 2.5-5.2 5.5-5.2s5.5 2 5.5 5.2"/><path d="M17.5 8.5l1.6 1.6 3.4-3.6"/>', text: '设为管理员' });
+    if (role !== 'member') acts.push({ act: 'role-member', cls: '', ic: '<circle cx="12" cy="8" r="3.2"/><path d="M5.5 20c0-3.2 2.7-5.2 6.5-5.2s6.5 2 6.5 5.2"/>', text: '取消管理权限' });
   }
   if (myPerms.canTransfer) {
-    acts.push({ act: 'transfer-owner', cls: 'primary', ic: '<path d="M3 12h13M12 7l5 5-5 5"/><path d="M19 4h2v16h-2"/>', text: '把房主转让给他' });
+    acts.push({ act: 'transfer-owner', cls: 'primary', ic: '<path d="M3 12h13M12 7l5 5-5 5"/><path d="M19 4h2v16h-2"/>', text: '把房主转给他' });
+  }
+  // 转移房间归属：只能交给真的在提供信令服务的人（在信令池里挂了牌）
+  const poolTarget = poolNodes.find((n) => n.id === msTarget);
+  if (isProvider || myRole === 'owner') {
+    acts.push(poolTarget
+      ? { act: 'transfer-provider', cls: '', ic: '<path d="M4 7h11a3 3 0 013 3v7"/><path d="M15 4l4 3-4 3"/><circle cx="6" cy="17" r="2"/>', text: '把房间交给他（贡献者）' }
+      : { act: 'need-pool', cls: '', ic: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16v.5"/>', text: '他未开启信令服务' });
+  }
+  if (isProvider || myRole === 'owner') {
+    acts.push({ act: 'room-destroy', cls: 'danger', ic: '<path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/>', text: '删除这个房间' });
   }
   if (canKick) {
     acts.push({ act: 'kick', cls: 'danger', ic: '<path d="M18 6L6 18M6 6l12 12"/><circle cx="12" cy="12" r="9"/>', text: '移出会议' });
@@ -1544,6 +1653,316 @@ function scheduleHistorySync() {
   }, 2200);
 }
 
+
+// ---------- 贡献者与房间归属 ----------
+// 贡献者 = 这台信令的部署者。他决定别人能不能在他这儿开房间，也能删房间、把房间转给别人。
+// 同源页面能从 /provider 自动拿到认领码（仅本机可访问），远程用户得由贡献者告诉他。
+let provCode = '';
+let provName = '';
+let isProvider = false;
+let provPolicy = 'apply';
+let provRoomList = [];
+let provApplies = [];
+let myRooms = [];
+
+function readMyRooms() {
+  try { return JSON.parse(localStorage.getItem('ss_my_rooms') || '[]'); } catch { return []; }
+}
+function writeMyRooms(arr) {
+  myRooms = arr.slice(0, 30);
+  try { localStorage.setItem('ss_my_rooms', JSON.stringify(myRooms)); } catch {}
+  renderMyRooms();
+}
+function rememberRoom(code) {
+  if (!code) return;
+  const arr = readMyRooms().filter((x) => x.room !== code);
+  arr.unshift({ room: code, at: Date.now() });
+  writeMyRooms(arr);
+}
+function forgetRoom(code) {
+  writeMyRooms(readMyRooms().filter((x) => x.room !== code));
+}
+
+// 房间号跟会议码一样：9 位纯数字，口头就能报
+function newRoomCode() {
+  const used = new Set(readMyRooms().map((x) => x.room));
+  for (let i = 0; i < 40; i++) {
+    const code = String(Math.floor(100000000 + Math.random() * 900000000));
+    if (!used.has(code)) return code;
+  }
+  return String(Date.now()).slice(-9);
+}
+
+function renderMyRooms() {
+  const list = $('roomList');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!myRooms.length) {
+    list.innerHTML = '<div class="side-empty">还没有进过的房间</div>';
+    return;
+  }
+  myRooms.forEach((r) => {
+    const row = document.createElement('div');
+    row.className = 'room-item' + (r.room === room ? ' active' : '');
+    const live = r.room === room;
+    row.innerHTML = '<div class="r-name">' + escapeHtml(r.room) + '</div><div class="r-count">' +
+      (live ? '当前' : '最近') + '</div>';
+    row.onclick = () => { if (r.room !== room) switchRoom(r.room); };
+    list.appendChild(row);
+  });
+}
+
+function renderProviderBox() {
+  const sec = $('provSec'), box = $('provRooms'), tag = $('provPolicy');
+  if (!sec || !box) return;
+  if (tag && !isProvider) {
+    tag.textContent = '未认领';
+    tag.className = 'prov-tag p-closed';
+    box.hidden = true;
+    return;
+  }
+  const on = isProvider;
+  box.hidden = !on;
+  if (!on) return;
+  if (tag) {
+    tag.textContent = provPolicy === 'open' ? '允许创建' : provPolicy === 'apply' ? '需申请' : '不允许创建';
+    tag.className = 'prov-tag p-' + provPolicy;
+  }
+  box.innerHTML = '';
+  if (provApplies.length) {
+    provApplies.forEach((a) => {
+      const row = document.createElement('div');
+      row.className = 'room-item prov-apply';
+      row.innerHTML = '<div class="r-name">' + escapeHtml(a.room) + ' <em>待批</em></div>' +
+        '<div class="r-count">' + escapeHtml(a.name) + '</div>';
+      row.onclick = () => decideApply(a);
+      box.appendChild(row);
+    });
+  }
+  if (!provRoomList.length) {
+    const d = document.createElement('div');
+    d.className = 'side-empty';
+    d.textContent = '名下还没有房间';
+    box.appendChild(d);
+    return;
+  }
+  provRoomList.forEach((r) => {
+    const row = document.createElement('div');
+    row.className = 'room-item';
+    row.innerHTML = '<div class="r-name">' + escapeHtml(r.room) +
+      (r.hasPwd ? ' <svg class="ic lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>' : '') +
+      '</div><div class="r-count">' + r.count + ' 人' + (r.waiting ? ' · 等 ' + r.waiting : '') + '</div>';
+    row.onclick = () => openRoomAdmin(r);
+    box.appendChild(row);
+  });
+}
+
+// 贡献者面板：认领 / 开房策略 / 名下房间。全部在一个居中窄弹窗里。
+function openProviderSheet() {
+  const seg = [
+    ['open', '允许创建', '谁输入不存在的房间号，直接建'],
+    ['apply', '需要申请', '输入不存在就发申请，你批了才建'],
+    ['closed', '不允许创建', '不存在的房间号一律拒绝'],
+  ];
+  const segHtml = '<div class="pv-seg">' + seg.map(([k, label]) =>
+    '<button data-pol="' + k + '" class="' + (provPolicy === k ? 'on' : '') + '">' + label + '</button>').join('') + '</div>'
+    + '<div class="pv-tip" id="pvPolicyTip">' + (seg.find((x) => x[0] === provPolicy) || seg[1])[2] + '</div>';
+
+  if (!isProvider) {
+    openSheet({
+      title: '成为贡献者',
+      html: '<div class="pv-tip" style="margin:0 0 10px">贡献者是这台信令的部署者：由他决定别人能不能在他这儿开房间，也能删房间、把房间转给别人。' +
+        '<br>同源打开时认领码会自动带出来；远程访问要由部署者告你。</div>' +
+        '<div class="pv-row"><span>认领码</span><input id="pvInput" inputmode="numeric" maxlength="8" placeholder="8 位数字" ' +
+        'style="width:120px;text-align:right;font-family:ui-monospace,monospace;letter-spacing:.12em;border:0;background:transparent;font-size:15px"></div>',
+      actions: [
+        { label: '认领', onClick: () => {
+          const el = document.getElementById('pvInput');
+          const code = ((el && el.value) || '').trim();
+          if (!/^\d{8}$/.test(code)) { toast('认领码是 8 位数字'); return; }
+          provCode = code;
+          try { localStorage.setItem('ss_prov_code', code); } catch (e) {}
+          tryClaim(code);
+          setTimeout(() => { if (isProvider) closeSheet(); }, 600);
+        } },
+        { label: '取消', onClick: closeSheet },
+      ],
+    });
+    return;
+  }
+
+  openSheet({
+    title: '信令管理',
+    html:
+      '<div class="pv-row"><span>贡献者码</span><span class="pv-code">' + escapeHtml(provCode || '—') + '</span></div>' +
+      '<div class="pv-row" style="display:block"><div style="margin-bottom:4px">别人能不能在我这儿开房间</div>' + segHtml + '</div>' +
+      '<div class="pv-tip">名下房间 ' + provRoomList.length + ' 个，待批申请 ' + provApplies.length + ' 个。' +
+      '点左侧列表里的房间可以直接管理或删除。</div>' +
+      '<div class="pv-tip" style="margin-top:10px">服务端不存聊天内容，所以这里看得到门牌、人数、房主，看不到消息正文 —— 这是端到端加密的必然结果。</div>',
+    actions: [{ label: '关闭', onClick: closeSheet }],
+  });
+  const modal = sheetHost && sheetHost.modal;
+  if (modal) {
+    modal.querySelectorAll('[data-pol]').forEach((b) => {
+      b.onclick = () => {
+        const v = b.dataset.pol;
+        setProviderPolicy(v);
+        provPolicy = v;
+        modal.querySelectorAll('[data-pol]').forEach((x) => x.classList.toggle('on', x.dataset.pol === v));
+        const tip = modal.querySelector('#pvPolicyTip');
+        if (tip) tip.textContent = (seg.find((x) => x[0] === v) || seg[1])[2];
+        renderProviderBox();
+      };
+    });
+  }
+}
+
+// 贡献者点某个房间：看细节、删掉它
+function openRoomAdmin(r) {
+  openSheet({
+    title: '房间 ' + r.room,
+    html:
+      '<div class="pv-row"><span>在线人数</span><span>' + (r.count || 0) + ' 人' + (r.waiting ? ' · 等候 ' + r.waiting : '') + '</span></div>' +
+      '<div class="pv-row"><span>房主</span><span>' + escapeHtml(r.ownerName || '—') + '</span></div>' +
+      '<div class="pv-row"><span>密码</span><span>' + (r.hasPwd ? '有' : '无') + '</span></div>' +
+      '<div class="pv-row"><span>归属</span><span>' + escapeHtml(r.providerName || '—') + '</span></div>' +
+      '<div class="pv-tip">进去看内容是不行的：消息端到端加密，服务端只有门牌。要我进这个房间，得知道房间号。</div>',
+    actions: [
+      { label: '删除房间', danger: true, onClick: () => {
+        if (!confirm('删除房间 ' + r.room + '？里面的人会被全部请出。')) return;
+        if (wsLive()) ws.send(JSON.stringify({ type: 'room-destroy', room: r.room }));
+        closeSheet();
+      } },
+      { label: '关闭', onClick: closeSheet },
+    ],
+  });
+}
+
+// 申请创建：批准 / 拒绝
+function decideApply(a) {
+  openSheet({
+    title: '「' + a.name + '」申请创建 ' + a.room,
+    html: '<div class="pv-tip" style="margin:0">批准后房间会建在你的信令名下，申请人当场进入，之后他默认是这个房间的房主。</div>',
+    actions: [
+      { label: '批准', onClick: () => { if (wsLive()) ws.send(JSON.stringify({ type: 'apply-decide', id: a.id, ok: true })); closeSheet(); } },
+      { label: '拒绝', danger: true, onClick: () => { if (wsLive()) ws.send(JSON.stringify({ type: 'apply-decide', id: a.id, ok: false })); closeSheet(); } },
+    ],
+  });
+}
+
+function loadProviderCode() {
+  // 同源才拿得到（本机回环）。拿不到就等用户自己在面板里填。
+  fetch('/provider', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      if (!d || !d.code) return;
+      provCode = String(d.code);
+      provName = d.name || '';
+      try { localStorage.setItem('ss_prov_code', provCode); } catch {}
+      tryClaim(provCode);
+    })
+    .catch(() => {});
+}
+
+// 没进房也能认领：单开一条临时连接，认领完就关。
+// 这很重要 —— 贡献者必须先能配置开房策略，才有资格谈别人能不能开房。
+function tryClaim(code) {
+  const c = String(code || '').trim();
+  if (!c) return;
+  if (ws && ws.readyState === 1) { claimProvider(c); return; }
+  let url;
+  try { url = resolveSignalUrl(''); } catch (e) { return; }
+  let tmp = null;
+  try { tmp = new WebSocket(url); } catch (e) { return; }
+  tmp.onopen = () => {
+    try { tmp.send(JSON.stringify({ type: 'claim-provider', code: c, name: myName || '贡献者' })); } catch (e) {}
+  };
+  tmp.onmessage = (ev) => {
+    let m = null;
+    try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.type === 'provider-ok') {
+      isProvider = true;
+      provPolicy = m.policy || 'apply';
+      provRoomList = Array.isArray(m.rooms) ? m.rooms : [];
+      provApplies = Array.isArray(m.applies) ? m.applies : provApplies;
+      renderProviderBox();
+      try { tmp.close(); } catch (e) {}
+    } else if (m.type === 'provider-bad') {
+      isProvider = false;
+      try { localStorage.removeItem('ss_prov_code'); } catch (e) {}
+      renderProviderBox();
+      try { tmp.close(); } catch (e) {}
+    }
+  };
+  tmp.onerror = () => { try { tmp.close(); } catch (e) {} };
+}
+
+// 改开房策略。没进房时也要能改，所以同样借用一条临时连接：先认领再设。
+function setProviderPolicy(v) {
+  const shoot = (sock) => { try { sock.send(JSON.stringify({ type: 'set-policy', policy: v })); } catch (e) {} };
+  if (ws && ws.readyState === 1) { shoot(ws); return; }
+  let url;
+  try { url = resolveSignalUrl(''); } catch (e) { return; }
+  let tmp = null;
+  try { tmp = new WebSocket(url); } catch (e) { return; }
+  tmp.onopen = () => {
+    try { tmp.send(JSON.stringify({ type: 'claim-provider', code: provCode, name: myName || '贡献者' })); } catch (e) {}
+    setTimeout(() => { shoot(tmp); }, 300);
+  };
+  tmp.onmessage = (ev) => {
+    let m = null;
+    try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.type === 'provider-ok') {
+      isProvider = true;
+      provPolicy = m.policy || provPolicy;
+      provRoomList = Array.isArray(m.rooms) ? m.rooms : provRoomList;
+      renderProviderBox();
+      if (provPolicy === v) setTimeout(() => { try { tmp.close(); } catch (e) {} }, 300);
+    }
+  };
+  tmp.onerror = () => { try { tmp.close(); } catch (e) {} };
+}
+
+function claimProvider(code) {
+  if (!ws || ws.readyState !== 1) return;
+  try { ws.send(JSON.stringify({ type: 'claim-provider', code: String(code || ''), name: myName })); } catch {}
+}
+
+// 通用小弹窗：居中窄条 + 周围变暗。所有管理动作都走它，不再铺浮动面板。
+let sheetHost = null;
+function closeSheet() {
+  if (sheetHost) {
+    sheetHost.mask.remove();
+    sheetHost.modal.remove();
+    sheetHost = null;
+  }
+}
+function openSheet(opts) {
+  closeSheet();
+  const mask = document.createElement('div');
+  mask.className = 'modal-mask show';
+  const m = document.createElement('div');
+  m.className = 'modal show';
+  const acts = (opts.actions || []).map((a, i) =>
+    '<button class="act-btn' + (a.danger ? ' danger' : '') + '" data-act="' + i + '">' + escapeHtml(a.label) + '</button>'
+  ).join('');
+  m.innerHTML =
+    '<div class="modal-head"><div class="modal-title">' + escapeHtml(opts.title || '') + '</div>' +
+    '<button class="icon-btn" data-close title="关闭"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div>' +
+    '<div class="modal-body">' + (opts.html || '') + '</div>' +
+    (acts ? '<div class="act-grid sheet-acts">' + acts + '</div>' : '');
+  document.body.appendChild(mask);
+  document.body.appendChild(m);
+  sheetHost = { mask, modal: m };
+  mask.onclick = closeSheet;
+  m.querySelector('[data-close]').onclick = closeSheet;
+  (opts.actions || []).forEach((a, i) => {
+    const btn = m.querySelector('[data-act="' + i + '"]');
+    if (btn) btn.onclick = () => { if (a.onClick) a.onClick(); };
+  });
+  return m;
+}
+
 // ---------- TURN 转链（45 分钟一轮） ----------
 let iceTimer = null;
 function scheduleIceRefresh(list) {
@@ -1595,14 +2014,23 @@ function renderPool() {
     const self = n.id === selfId;
     const row = document.createElement('div');
     row.className = 'pool-row' + (self ? ' self' : '');
-    row.innerHTML = '<span class="pool-dot"></span><span class="pool-nm"></span>'
-      + '<span class="pool-tag"></span><span class="pool-meta"></span>';
-    row.querySelector('.pool-nm').textContent = n.name + (self ? '（我）' : '');
-    row.querySelector('.pool-tag').textContent = n.role === 'owner' ? '房主' : '成员';
+    // 不只显示人，还要显示他到底提供的是哪条信令：地址、协议、时延
+    const who = n.name + (self ? '（我）' : '');
+    const roleTxt = n.role === 'owner' ? '房主' : n.role === 'host' ? '管理员' : '成员';
     const mins = Math.max(1, Math.round((Date.now() - n.since) / 60000));
-    row.querySelector('.pool-meta').textContent = self && poolServes
-      ? mins + ' 分 · 已转 ' + poolServes
-      : mins + ' 分';
+    const bits = [mins + ' 分'];
+    if (n.rtt) bits.push('<span class="pool-rtt">' + n.rtt + ' ms</span>');
+    if (n.serves || (self && poolServes)) bits.push('已转 ' + (n.serves || poolServes));
+    if (n.providerOf) bits.push('本房归属');
+    row.innerHTML =
+      '<div class="pool-head-row"><span class="pool-dot"></span><span class="pool-nm"></span>' +
+      '<span class="pool-tag"></span><span class="pool-meta"></span></div>' +
+      '<div class="pool-node-ep"></div>';
+    row.querySelector('.pool-nm').textContent = who;
+    row.querySelector('.pool-tag').textContent = roleTxt;
+    row.querySelector('.pool-meta').innerHTML = bits.join(' · ');
+    const ep = row.querySelector('.pool-node-ep');
+    ep.textContent = (n.endpoint ? (n.proto || 'wss') + '://' + n.endpoint : '地址未上报');
     list.appendChild(row);
   }
 }
@@ -1613,12 +2041,53 @@ function applyPoolState(msg) {
   myPoolOn = !!mine;
   renderPool();
 }
-function setPool(on) {
-  if (!ws || ws.readyState !== 1) { toast('信令还没连上'); return; }
+// 我这条信令的具体门牌：地址、协议、往返时延。信令池要显示的就是这些。
+let myRtt = 0;
+let pingTimer = null;
+
+function poolEndpoint() {
+  try {
+    if (nodeAddr) return new URL(nodeAddr).host;
+    if (ws && ws.url) return new URL(ws.url).host;
+  } catch (e) {}
+  return location.host || '';
+}
+function poolProto() {
+  try {
+    const u = new URL(nodeAddr || (ws && ws.url) || location.href);
+    return u.protocol.replace(':', '');
+  } catch (e) { return location.protocol.replace(':', ''); }
+}
+
+function setPool(on, silent) {
+  if (!ws || ws.readyState !== 1) { if (!silent) toast('信令还没连上'); return; }
   myPoolOn = !!on;
-  try { ws.send(JSON.stringify({ type: 'pool', on: !!on })); } catch (e) {}
+  prefs.poolOn = !!on;
+  savePrefs();
+  try {
+    ws.send(JSON.stringify({
+      type: 'pool', on: !!on,
+      endpoint: poolEndpoint(), proto: poolProto(), rtt: myRtt,
+    }));
+  } catch (e) {}
   renderPool();
-  toast(on ? '已挂牌，别人可以经你转发' : '已撤下，不再提供中转');
+  if (!silent) toast(on ? '已挂牌，别人可以经你转发' : '已撤下，不再提供中转');
+}
+
+// 量一下自己到信令的往返，挂牌时一起报出去
+function startPingLoop() {
+  stopPingLoop();
+  const tick = () => {
+    if (ws && ws.readyState === 1) {
+      try { ws.send(JSON.stringify({ type: 'ping', t: Date.now() })); } catch (e) {}
+    }
+  };
+  tick();
+  pingTimer = setInterval(tick, 15000);
+}
+function stopPingLoop() {
+  if (pingTimer) clearInterval(pingTimer);
+  pingTimer = null;
 }
 
 // 经挂牌节点转发：直连没通时才用，减少“必须绕服务器”的情况
@@ -2606,19 +3075,36 @@ function stateText(id) {
 
 function refreshPeerList() {
   const list = $('peerList'); list.innerHTML = '';
+  // 自己的那一行也放进去，房主/管理员一眼能看到自己是什么身份
+  const selfRow = document.createElement('div');
+  selfRow.className = 'peer';
+  selfRow.innerHTML =
+    '<div class="avatar ' + avClass(myName, 0) + '">' + escapeHtml(avatarText(myName)) + '</div>' +
+    '<div class="meta"><div class="name">' + escapeHtml(myName) + roleTagHtml(myRole) + '</div>' +
+    '<div class="status"><span class="dot"></span> 我</div></div>';
+  selfRow.onclick = () => openMemberSheet(selfId || 'me');
+  list.appendChild(selfRow);
+
   peers.forEach((p, id) => {
     const row = document.createElement('div');
     row.className = 'peer' + (id === activePeerId ? ' active' : '');
-    row.innerHTML = `
-      <div class="avatar ${avClass(id, p.name)}">${escapeHtml(avatarText(p.name))}</div>
-      <div class="meta">
-        <div class="name">${escapeHtml(p.name)}</div>
-        <div class="status"><span class="dot"></span> ${stateText(id)}</div>
-      </div>`;
-    row.onclick = () => { activePeerId = id; refreshPeerList(); };
+    const role = roleMap.get(id) || 'member';
+    row.innerHTML =
+      '<div class="avatar ' + avClass(id, p.name) + '">' + escapeHtml(avatarText(p.name)) + '</div>' +
+      '<div class="meta"><div class="name">' + escapeHtml(p.name) + roleTagHtml(role) + '</div>' +
+      '<div class="status"><span class="dot"></span> ' + stateText(id) + '</div></div>';
+    row.onclick = () => { activePeerId = id; openMemberSheet(id); };
     list.appendChild(row);
   });
-  $('sidePeerCount').textContent = (peers.size + 1) + ' 人在线';
+  const el = $('sidePeerCount');
+  if (el) el.textContent = (peers.size + 1) + ' 人在线';
+}
+
+function roleTagHtml(role) {
+  if (role === 'owner') return '<span class="role-tag r-owner">房主</span>';
+  if (role === 'host') return '<span class="role-tag r-host">管理员</span>';
+  if (role === 'cohost') return '<span class="role-tag r-cohost">协管</span>';
+  return '';
 }
 
 function renderFingerprints() {
@@ -2693,15 +3179,10 @@ function startDiagLoop() {
 }
 function stopDiagLoop() { clearInterval(diagTimerId); diagTimerId = null; }
 
-function renderRoomList(rooms) {
-  const list = $('roomList'); list.innerHTML = '';
-  rooms.forEach((r) => {
-    const row = document.createElement('div');
-    row.className = 'room-item' + (r.name === room ? ' active' : '');
-    row.innerHTML = `<div class="r-name">#${escapeHtml(r.name)}</div><div class="r-count">${r.count} 人</div>`;
-    row.onclick = () => { if (r.name !== room) switchRoom(r.name); };
-    list.appendChild(row);
-  });
+// 侧栏只列「我进过的房间」。别人房间的目录一律不下发 —— 房间之间不许横向串门，
+// 唯一入口是知道房间号（有密码还要再验一次）。贡献者另有一份自己名下房间的清单。
+function renderRoomList() {
+  renderMyRooms();
 }
 
 function switchRoom(target) {
@@ -3316,8 +3797,17 @@ async function enterRoom(isJoin) {
 
   clearErr(errId);
   if (!nm) { showErr(errId, '请填写昵称'); nameEl.focus(); return; }
-  if (!rm) { showErr(errId, '请填写频道号'); roomEl.focus(); return; }
-  if (!/^[\w\u4e00-\u9fa5.-]{1,32}$/.test(rm)) { showErr(errId, '频道号只能用字母、数字、中文、短横线与下划线'); return; }
+  if (!rm) {
+    if (isJoin) { showErr(errId, '请填写房间号'); roomEl.focus(); return; }
+    // 新建时没填就现生成一个 9 位数字房间号，跟会议码一样
+    roomEl.value = newRoomCode();
+    return enterRoom(isJoin);
+  }
+  // 房间号以纯数字为主（9 位，像会议码）；历史遗留的字母房间号还能进
+  if (!/^\d{6,9}$/.test(rm) && !/^[\w\u4e00-\u9fa5.-]{1,32}$/.test(rm)) {
+    showErr(errId, '房间号用 6-9 位数字');
+    return;
+  }
   if (!isJoin && pwdEnabled && pw.length < 4) { showErr(errId, '密码至少 4 位，或关闭密码'); pwdEl.focus(); return; }
 
   entering = true;
@@ -3652,7 +4142,19 @@ $('sendBtn').onclick = sendMessage;
 if ($('poolBtn')) $('poolBtn').onclick = () => openPool();
 if ($('poolClose')) $('poolClose').onclick = () => openPool(false);
 if ($('poolMask')) $('poolMask').onclick = () => openPool(false);
+try { provCode = localStorage.getItem('ss_prov_code') || ''; } catch (e) {}
+myRooms = readMyRooms();
+renderMyRooms();
+renderProviderBox();
+// 页面一起来就问一次贡献者码：本机能拿到就直接认领，不用等第一次进房
+if (provCode) tryClaim(provCode);
+loadProviderCode();
 if ($('poolSwitch')) $('poolSwitch').onclick = () => setPool(!myPoolOn);
+if ($('homeProvBtn')) $('homeProvBtn').onclick = openProviderSheet;
+if ($('provSec')) {
+  $('provSec').onclick = openProviderSheet;
+  $('provSec').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') openProviderSheet(); };
+}
 if ($('replyClose')) $('replyClose').onclick = clearReply;
 if ($('pinClose')) $('pinClose').onclick = () => { if (pinnedMid) togglePin(pinnedMid); };
 // Esc 先撤回复，再撤置顶
@@ -3719,6 +4221,15 @@ if ($('msActions')) $('msActions').addEventListener('click', (e) => {
     sendHost('transfer-owner', { target: msTarget });
   } else if (act.startsWith('role-')) {
     sendHost('set-role', { target: msTarget, role: act.slice(5) });
+  } else if (act === 'transfer-provider') {
+    const nm = (peers.get(msTarget) || {}).name || '对方';
+    if (!confirm('把这个房间交给「' + nm + '」？交出去后它就不在你的信令名下了。')) return;
+    if (wsLive()) ws.send(JSON.stringify({ type: 'room-transfer-provider', room, target: msTarget }));
+  } else if (act === 'room-destroy') {
+    if (!confirm('删除房间 ' + room + '？里面所有人都会被请出，且无法恢复。')) return;
+    if (wsLive()) ws.send(JSON.stringify({ type: 'room-destroy', room }));
+  } else if (act === 'need-pool') {
+    toast('对方还没在信令池挂牌，先请他打开「提供中转」');
   } else {
     sendHost(act, { target: msTarget });
   }

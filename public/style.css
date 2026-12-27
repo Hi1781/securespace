@@ -896,7 +896,8 @@ body.theater-open{overflow:hidden}
 .pool-self-h{font-size:11.5px;line-height:1.5;color:var(--muted,#8a8f98)}
 .pool-stat{margin:14px 0 8px;font-size:11.5px;color:var(--muted,#8a8f98);letter-spacing:.2px}
 .pool-list{display:flex;flex-direction:column;gap:6px}
-.pool-row{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;border:1px solid var(--border);background:rgba(255,255,255,.02)}
+.pool-row{display:block;padding:9px 12px;border-radius:9px;border:1px solid var(--border);background:rgba(255,255,255,.02)}
+.pool-head-row{display:flex;align-items:center;gap:10px}
 .pool-dot{width:7px;height:7px;border-radius:50%;background:#3ecf8e;flex:none;box-shadow:0 0 0 3px rgba(62,207,142,.16)}
 .pool-row.self .pool-dot{background:rgba(120,170,255,.95);box-shadow:0 0 0 3px rgba(120,170,255,.18)}
 .pool-nm{font-size:12.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -909,3 +910,41 @@ body.theater-open{overflow:hidden}
   .modal{width:calc(100vw - 24px);max-height:76vh;border-radius:12px}
   .modal-body{padding:14px 16px 18px}
 }
+
+/* ---------- 1.0.5 房间归属与身份 ---------- */
+.side-empty{font-size:12px;color:var(--muted,#8a8f98);padding:10px 12px;line-height:1.5}
+.prov-tag{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:6px;font-size:10px;font-weight:600;
+  border:1px solid currentColor;opacity:.85;letter-spacing:.02em}
+.prov-tag.p-open{color:#2e9e6b}
+.prov-tag.p-apply{color:#b8873b}
+.prov-tag.p-closed{color:#b8524b}
+.room-item.prov-apply{background:rgba(184,135,59,.08)}
+.room-item .r-name .ic.lock{width:11px;height:11px;vertical-align:-1px;opacity:.55}
+.act-btn.danger{color:#b8524b;border-color:rgba(184,82,75,.35)}
+.act-grid.sheet-acts{grid-template-columns:1fr 1fr;padding:0 16px 16px}
+.role-tag{display:inline-block;margin-left:5px;padding:0 5px;border-radius:5px;font-size:10px;line-height:15px;
+  font-weight:600;letter-spacing:.02em;vertical-align:1px}
+.role-tag.r-owner{color:#8b5cf6;background:rgba(139,92,246,.12)}
+.role-tag.r-host{color:#2e9e6b;background:rgba(46,158,107,.12)}
+.role-tag.r-cohost{color:#b8873b;background:rgba(184,135,59,.12)}
+.peer{cursor:pointer}
+.menu-row{display:flex;align-items:center;gap:10px;padding:11px 4px;border-bottom:1px solid rgba(0,0,0,.05);
+  font-size:13px;cursor:pointer}
+.menu-row:last-child{border-bottom:0}
+.menu-row:hover{background:rgba(0,0,0,.03)}
+.menu-row .mh{font-weight:600}
+.menu-row .ms{font-size:11px;color:var(--muted,#8a8f98);margin-top:2px}
+.pool-node-ep{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:var(--muted,#8a8f98);
+  word-break:break-all;margin-top:2px}
+.pool-rtt{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.prov-sec{cursor:pointer;display:flex;align-items:center;gap:4px}
+.prov-sec:hover{color:var(--fg,#e8eaed)}
+.pv-row{display:flex;align-items:center;justify-content:space-between;padding:10px 2px;font-size:13px;
+  border-bottom:1px solid rgba(0,0,0,.06)}
+.pv-row:last-child{border-bottom:0}
+.pv-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;letter-spacing:.14em;font-weight:600}
+.pv-seg{display:flex;gap:6px;margin-top:4px}
+.pv-seg button{flex:1;padding:8px 4px;border-radius:8px;border:1px solid var(--border,rgba(0,0,0,.12));
+  background:transparent;font-size:12px;cursor:pointer;color:inherit}
+.pv-seg button.on{background:rgba(120,170,255,.14);border-color:rgba(120,170,255,.5);color:#4a7fe0;font-weight:600}
+.pv-tip{font-size:11.5px;color:var(--muted,#8a8f98);line-height:1.6;margin-top:8px}

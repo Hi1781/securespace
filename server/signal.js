@@ -40,10 +40,10 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
 
 // 这几个地址是可选的加速通道，留空就纯走同源
 const CDN_ASSETS = {
-  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/1oZ2BKliOd',
-  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/Pwo8IznKuY',
+  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/7lQ2KpDv84',
+  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/BCvKyYRGlK',
   // 大房间客户端也要能走 CDN，否则桌面版/单文件版连不上 /sfu
-  'sfu-client.js': process.env.CDN_SFU || 'https://aka.doubaocdn.com/s/zYxgYIEndK',
+  'sfu-client.js': process.env.CDN_SFU || 'https://aka.doubaocdn.com/s/JGBWcglzdU',
   'qrcode.js': process.env.CDN_QR || 'https://aka.doubaocdn.com/s/DJpv2NryOA',
   // 会议工具模块也走 CDN：它和 app.js 必须同版本，
   // 放同一批上传、同时换短链，新旧就不会错配
@@ -72,6 +72,17 @@ function rewriteIndex(html) {
 const server = http.createServer((req, res) => {
   let urlPath = decodeURIComponent(req.url.split('?')[0]);
   if (urlPath === '/favicon.ico') { res.writeHead(204); return res.end(); }
+  // 贡献者码只发给本机：Electron 套壳与本机浏览器能自动拿到，远程访问一律 403。
+  if (urlPath === '/provider') {
+    const addr = String((req.socket && req.socket.remoteAddress) || '');
+    const local = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+    if (!local) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"error":"local only"}'); }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({
+      code: provider.code, name: provider.name || '', policy: provider.policy,
+      createdAt: provider.createdAt,
+    }));
+  }
   if (urlPath === '/') urlPath = '/index.html';
   const filePath = path.join(PUBLIC_DIR, urlPath);
   if (!filePath.startsWith(PUBLIC_DIR)) {
@@ -176,11 +187,71 @@ server.on('upgrade', (req, socket, head) => {
 const rooms = new Map();
 let nextId = 1;
 
+// ---------- 贡献者（房间归属） ----------
+// 部署这套信令的人就是「贡献者」：由他决定别人能不能在他这台信令上开房间。
+// 认领靠一个 8 位数字码，首次启动生成并写进 data/provider.json。
+// 同源页面（Electron 内嵌、本机浏览器）能从 /provider 直接拿到它，不用手填；
+// 远程浏览器拿不到 —— 只有贡献者本人愿意告诉谁，谁才拿得到。
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+const PROVIDER_FILE = path.join(DATA_DIR, 'provider.json');
+
+function loadProvider() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(PROVIDER_FILE, 'utf8'));
+    if (raw && raw.code) {
+      if (!raw.policy) raw.policy = 'apply';
+      return raw;
+    }
+  } catch (e) { /* 首次启动没有这个文件，正常 */ }
+  const obj = { code: String(crypto.randomInt(10000000, 99999999)), name: '', policy: 'apply', createdAt: Date.now() };
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(PROVIDER_FILE, JSON.stringify(obj, null, 2));
+  } catch (e) { /* 只读文件系统就退化成内存态 */ }
+  return obj;
+}
+const provider = loadProvider();
+function saveProvider() {
+  try { fs.writeFileSync(PROVIDER_FILE, JSON.stringify(provider, null, 2)); } catch (e) {}
+}
+// 房间号是纯数字，跟会议码一样口头就能报。9 位，首位不为 0。
+function newRoomCode() {
+  for (let i = 0; i < 50; i++) {
+    const code = String(crypto.randomInt(100000000, 999999999));
+    if (!rooms.has(code)) return code;
+  }
+  return String(Date.now()).slice(-9);
+}
+
 // 房间没人的时候保留密码与主持设定 30 分钟，避免最后一人离开后门槛被清零
 const EMPTY_ROOM_TTL = 30 * 60 * 1000;
 
+// 待批的建房间申请。贡献者不在线也留着，他回来认领时会一次性看到。
+const applies = new Map();
+
+// 旗下房间一览。只给门牌、人数、房主、是否上锁 —— 消息是端到端加密的，
+// 服务端从头到尾没见过明文，所以「看内容」在架构上就不可能，也不该可能。
+function providerRooms() {
+  return [...rooms.entries()].map(([code, r]) => {
+    let ownerName = '';
+    for (const [, m] of r.members) if (m.role === 'owner') { ownerName = m.name; break; }
+    return {
+      room: code,
+      count: r.members.size,
+      waiting: r.waiting.size,
+      ownerName,
+      locked: !!r.locked,
+      hasPwd: !!r.keyHash,
+      providerName: r.providerName || provider.name || '贡献者',
+      mine: (r.providerName || provider.name || '贡献者') === (provider.name || '贡献者'),
+      createdAt: r.createdAt || 0,
+      idle: Date.now() - (r.touched || Date.now()),
+    };
+  }).filter((x) => x.mine).sort((a, b) => b.createdAt - a.createdAt);
+}
+
 const RANK = { owner: 3, host: 2, cohost: 1, member: 0 };
-const ROLE_LABEL = { owner: '主持人（房主）', host: '主持人', cohost: '联席主持人', member: '成员' };
+const ROLE_LABEL = { owner: '房主', host: '管理员', cohost: '协管', member: '' };
 
 function sha256(t) {
   return crypto.createHash('sha256').update(String(t)).digest('hex');
@@ -196,8 +267,11 @@ function roomOf(name) {
       hands: [],
       // 分组讨论室：{ at, endsAt, groups: [{ gid, ids: [] }] }，null 表示未分组
       breakouts: null,
-      // 信令池：自愿把本机当作信令/消息中转落点的成员，{ id -> { at, serves } }
+      // 信令池：自愿把本机当作信令/消息中转落点的成员，{ id -> { at, serves, endpoint, rtt } }
       pool: new Map(),
+      // 房间归属：这个房间挂在哪个贡献者的信令上。转让后这里会换人。
+      providerName: provider.name || '贡献者',
+      createdAt: Date.now(),
       touched: Date.now(),
     };
     rooms.set(name, r);
@@ -241,6 +315,7 @@ function snapshotRoom(r) {
       for (const [, m] of r.members) if (m.role === 'owner') return m.name;
       return '';
     })(),
+    providerName: r.providerName || provider.name || '贡献者',
     count: r.members.size,
     waitingCount: r.waiting.size,
     hands: r.hands.length,
@@ -361,7 +436,11 @@ function pushPoolState(r) {
   r.pool.forEach((v, id) => {
     const m = r.members.get(id);
     if (!m) return;
-    nodes.push({ id, name: m.name, role: m.role, since: v.at, serves: v.serves || 0 });
+    nodes.push({
+      id, name: m.name, role: m.role, since: v.at, serves: v.serves || 0,
+      endpoint: v.endpoint || '', proto: v.proto || 'wss', rtt: v.rtt || 0,
+      providerOf: (r.providerName || '') === m.name,
+    });
   });
   nodes.sort((a, b) => a.since - b.since);
   broadcast(r, { type: 'pool-state', nodes, total: r.members.size });
@@ -412,7 +491,14 @@ wss.on('connection', (ws) => {
         const r = ws.room ? rooms.get(ws.room) : null;
         if (!r || !r.members.has(ws.id)) return;
         if (msg.on) {
-          if (!r.pool.has(ws.id)) r.pool.set(ws.id, { at: Date.now(), serves: 0 });
+          const prev = r.pool.get(ws.id);
+          r.pool.set(ws.id, {
+            at: prev ? prev.at : Date.now(),
+            serves: prev ? prev.serves : 0,
+            endpoint: String(msg.endpoint || '').slice(0, 80),
+            proto: String(msg.proto || 'wss').slice(0, 8),
+            rtt: Number.isFinite(+msg.rtt) && +msg.rtt > 0 ? Math.round(+msg.rtt) : (prev ? prev.rtt : 0),
+          });
         } else {
           r.pool.delete(ws.id);
         }
@@ -440,7 +526,22 @@ wss.on('connection', (ws) => {
         // 客户端只发 PBKDF2 派生值，服务端只存它的哈希，从不接触密码原文
         const keyRaw = msg.roomKey ? String(msg.roomKey) : '';
         const keyHash = keyRaw ? sha256(keyRaw) : null;
-        const r = roomOf(roomName);
+
+        // 房间不存在时不偷偷建一个：先看贡献者定的策略。
+        // 贡献者自己的人（认领过）免审，否则他的房间空置被回收后就回不去了。
+        let r = rooms.get(roomName);
+        if (!r) {
+          if (ws.isProvider || provider.policy === 'open') {
+            r = roomOf(roomName);
+            send(ws, { type: 'room-created', room: roomName });
+          } else if (provider.policy === 'apply') {
+            send(ws, { type: 'room-missing', policy: 'apply', room: roomName });
+            return;
+          } else {
+            send(ws, { type: 'room-missing', policy: 'closed', room: roomName });
+            return;
+          }
+        }
 
         if (r.keyHash && r.keyHash !== keyHash) {
           send(ws, { type: 'join-rejected', reason: 'password', room: roomName });
@@ -487,6 +588,130 @@ wss.on('connection', (ws) => {
           send(target.ws, { type: 'signal', from: ws.id, data: msg.data });
         }
         break;
+      }
+
+      // 心跳：客户端算自己到信令的往返时延，顺手在信令池里报出来
+      case 'ping': {
+        send(ws, { type: 'pong', t: msg.t });
+        return;
+      }
+
+      // 贡献者认领：拿对码就算，之后这台信令上的开房策略由他说了算
+      case 'claim-provider': {
+        if (String(msg.code || '') !== provider.code) {
+          send(ws, { type: 'provider-bad' });
+          return;
+        }
+        ws.isProvider = true;
+        provider.name = provider.name || String(msg.name || '').slice(0, 24);
+        saveProvider();
+        send(ws, {
+          type: 'provider-ok',
+          code: provider.code,
+          name: provider.name,
+          policy: provider.policy,
+          rooms: providerRooms(),
+          applies: [...applies.values()].map((a) => ({ id: a.id, room: a.room, name: a.name, at: a.at })),
+        });
+        return;
+      }
+
+      // 开房策略：open 直接建 / apply 需贡献者批 / closed 一律不建
+      case 'set-policy': {
+        if (!ws.isProvider) return;
+        const want = String(msg.policy || '');
+        if (!['open', 'apply', 'closed'].includes(want)) return;
+        provider.policy = want;
+        saveProvider();
+        send(ws, { type: 'provider-ok', code: provider.code, name: provider.name, policy: want, rooms: providerRooms() });
+        return;
+      }
+
+      // 申请创建：房里没人，先把请求挂起来交给贡献者
+      case 'apply-create': {
+        const want = String(msg.room || '').trim();
+        if (!want) return;
+        if (rooms.has(want)) { send(ws, { type: 'room-exists', room: want }); return; }
+        if (provider.policy === 'closed') { send(ws, { type: 'room-missing', policy: 'closed', room: want }); return; }
+        if (provider.policy === 'open') { send(ws, { type: 'room-can-create', room: want }); return; }
+        const id = 'ap' + nextId++;
+        applies.set(id, { id, ws, room: want, name: String(msg.name || ws.name || '成员').slice(0, 24), at: Date.now() });
+        send(ws, { type: 'apply-sent', room: want, applyId: id });
+        wss.clients.forEach((c) => {
+          if (c.readyState === c.OPEN && c.isProvider) {
+            send(c, { type: 'apply-in', id, room: want, name: String(msg.name || '成员').slice(0, 24), at: Date.now() });
+          }
+        });
+        return;
+      }
+
+      // 贡献者裁定：同意就当场建房间并把申请人放进去
+      case 'apply-decide': {
+        if (!ws.isProvider) return;
+        const a = applies.get(String(msg.id || ''));
+        if (!a) return;
+        applies.delete(a.id);
+        if (msg.ok) {
+          const r = roomOf(a.room);
+          r.touched = Date.now();
+          a.ws.room = a.room;
+          admitMember(r, a.ws, a.name, a.ws.pubKey);
+          send(a.ws, { type: 'apply-approved', room: a.room });
+          broadcastRoomList();
+        } else {
+          send(a.ws, { type: 'apply-denied', room: a.room });
+        }
+        wss.clients.forEach((c) => {
+          if (c.readyState === c.OPEN && c.isProvider) send(c, { type: 'apply-out', id: a.id });
+        });
+        return;
+      }
+
+      // 贡献者视角：旗下所有房间（只看得到门牌和人数，看不到聊天内容——服务端不存）
+      case 'provider-rooms': {
+        if (!ws.isProvider) return;
+        send(ws, { type: 'provider-rooms', rooms: providerRooms(), policy: provider.policy, code: provider.code });
+        return;
+      }
+
+      // 删房间：房主或这台信令的贡献者。房间没了就是没了，本地记录也一并作废。
+      case 'room-destroy': {
+        const code = String(msg.room || ws.room || '');
+        const rr = rooms.get(code);
+        if (!rr) return;
+        const me = rr.members.get(ws.id);
+        const isOwner = !!(me && me.role === 'owner');
+        const isProv = ws.isProvider && (rr.providerName || '') === (provider.name || '贡献者');
+        if (!isOwner && !isProv) return;
+        broadcast(rr, { type: 'room-destroyed', room: code, by: (me && me.name) || '贡献者' });
+        rr.members.forEach((m) => { try { m.ws.room = ''; } catch (e) {} });
+        rr.waiting.forEach((w) => { try { w.ws.room = ''; } catch (e) {} });
+        rooms.delete(code);
+        broadcastRoomList();
+        return;
+      }
+
+      // 转移贡献者：这个房间从我的信令名下摘走，交给房间内另一个开了信令服务的人。
+      // 只能转给「在信令池里挂了牌」的成员 —— 这是「他确实能提供信令」的唯一凭据。
+      case 'room-transfer-provider': {
+        const code = String(msg.room || ws.room || '');
+        const rr = rooms.get(code);
+        if (!rr) return;
+        const me = rr.members.get(ws.id);
+        const isOwner = !!(me && me.role === 'owner');
+        const isProv = ws.isProvider && (rr.providerName || '') === (provider.name || '贡献者');
+        if (!isOwner && !isProv) return;
+        const tgt = rr.members.get(String(msg.target || ''));
+        if (!tgt) { send(ws, { type: 'host-denied', msg: '目标不在房间里' }); return; }
+        if (!rr.pool.has(tgt.ws.id)) { send(ws, { type: 'host-denied', msg: '对方没有开启信令服务，不能接手房间' }); return; }
+        const before = rr.providerName || '贡献者';
+        rr.providerName = tgt.name;
+        rr.providerId = tgt.ws.id;
+        rr.touched = Date.now();
+        broadcast(rr, { type: 'room-provider', room: code, name: tgt.name, before, by: (me && me.name) || before });
+        pushPoolState(rr);
+        if (ws.isProvider) send(ws, { type: 'provider-ok', code: provider.code, name: provider.name, policy: provider.policy, rooms: providerRooms() });
+        return;
       }
 
       case 'list-rooms': {
@@ -809,14 +1034,19 @@ function onlineRooms() {
     .filter(([, r]) => r.members.size > 0)
     .map(([name, r]) => ({ name, count: r.members.size, locked: !!r.keyHash }));
 }
+// 房间目录只发给贡献者。普通成员拿不到别人的门牌号，
+// 也就没法在客户端上点着跳进别人的房间 —— 横向越权从源头上没有入口。
 function broadcastRoomList() {
-  const list = onlineRooms();
   wss.clients.forEach((ws) => {
-    if (ws.readyState === ws.OPEN) send(ws, { type: 'rooms', rooms: list });
+    if (ws.readyState === ws.OPEN && ws.isProvider) {
+      send(ws, { type: 'provider-rooms', rooms: providerRooms(), policy: provider.policy, code: provider.code });
+    }
   });
 }
 
 server.listen(PORT, () => {
   console.log(`SecureSpace 信令服务已启动: http://localhost:${PORT}`);
+  console.log(`贡献者码 ${provider.code} · 开房策略 ${provider.policy}`);
+  console.log(`数据目录 ${DATA_DIR}`);
   console.log(`STUN: ${STUN_URL}${process.env.TURN_URL ? ` · TURN: ${process.env.TURN_URL}` : ' · TURN: 未配置'}`);
 });
