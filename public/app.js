@@ -1,4 +1,4 @@
-/* SecureSpace v1.0.0
+/* SecureSpace v1.0.1
  * 多人 Mesh · E2EE 群聊 · 分片文件 · 多人会议 · 屏幕共享 · 传输加密开关
  */
 'use strict';

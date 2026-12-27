@@ -55,23 +55,42 @@
   #fullBtn{display:none}
 }
 
-/* 面板 */
-.mt-sheet{position:fixed;z-index:122;right:14px;top:74px;bottom:92px;width:380px;max-width:calc(100vw - 28px);
-  display:none;flex-direction:column;background:rgba(20,23,29,.96);backdrop-filter:blur(18px);
-  border:1px solid rgba(255,255,255,.1);border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.5);overflow:hidden}
-.mt-sheet.show{display:flex}
+/* 遮罩 */
+.mt-scrim{position:fixed;inset:0;z-index:121;background:rgba(6,8,12,.54);
+  opacity:0;pointer-events:none;transition:opacity .2s cubic-bezier(.2,.8,.3,1)}
+.mt-scrim.show{opacity:1;pointer-events:auto}
+
+/* 工具抽屉：从顶部滑下的一排小图标 */
+.mt-drawer{position:fixed;z-index:123;left:50%;bottom:84px;transform:translateX(-50%);
+  display:none;gap:2px;padding:6px;border-radius:14px;
+  background:rgba(20,23,29,.975);backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,.1);
+  box-shadow:0 20px 48px rgba(0,0,0,.5);max-width:calc(100vw - 24px);flex-wrap:wrap;justify-content:center}
+.mt-drawer.show{display:flex;animation:mtDrop .16s cubic-bezier(.2,.8,.3,1)}
+@keyframes mtDrop{from{opacity:0;transform:translateX(-50%) scale(.96)}to{opacity:1;transform:translateX(-50%) scale(1)}}
+.mt-dr{width:64px;padding:9px 2px 7px;border-radius:10px;border:none;background:transparent;
+  color:#9aa6b6;font-size:11px;line-height:1;display:flex;flex-direction:column;align-items:center;gap:6px;
+  cursor:pointer;font-family:inherit;transition:background .14s,color .14s}
+.mt-dr:hover{background:rgba(255,255,255,.07);color:#e6ecf5}
+.mt-dr:active{transform:scale(.96)}
+.mt-dr svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;
+  stroke-linecap:round;stroke-linejoin:round}
+.mt-dr .n{margin-left:0;font-size:10px;color:#8b96a6}
+
+/* 工具弹窗：屏幕正中一块窄的 */
+.mt-sheet{position:fixed;z-index:122;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:352px;max-width:calc(100vw - 28px);max-height:min(580px,calc(100vh - 92px));
+  display:none;flex-direction:column;background:rgba(20,23,29,.985);backdrop-filter:blur(20px);
+  border:1px solid rgba(255,255,255,.1);border-radius:16px;box-shadow:0 28px 70px rgba(0,0,0,.6);overflow:hidden}
+.mt-sheet.show{display:flex;animation:mtPop .18s cubic-bezier(.2,.8,.3,1)}
+@keyframes mtPop{from{opacity:0;transform:translate(-50%,-50%) scale(.97)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
 .meeting-side.mt-hide{display:none}
 .mt-head{display:flex;align-items:center;gap:10px;padding:14px 16px 10px;flex:0 0 auto}
 .mt-title{flex:1;font-size:14px;font-weight:600;color:#eef2f7;letter-spacing:.2px}
 .mt-x{width:26px;height:26px;border-radius:8px;border:none;background:rgba(255,255,255,.06);
   color:#a9b3c1;font-size:15px;cursor:pointer;line-height:1}
 .mt-x:hover{background:rgba(255,255,255,.12);color:#fff}
-.mt-tabs{display:flex;gap:4px;padding:0 12px 10px;overflow-x:auto;flex:0 0 auto;scrollbar-width:none}
-.mt-tabs::-webkit-scrollbar{display:none}
-.mt-tab{flex:0 0 auto;height:28px;padding:0 9px;border-radius:8px;border:1px solid transparent;
-  background:transparent;color:#9aa6b6;font-size:12px;cursor:pointer;white-space:nowrap}
-.mt-tab.on{background:rgba(226,86,63,.16);color:#ff9a86;border-color:rgba(226,86,63,.3)}
-.mt-body{flex:1 1 auto;overflow-y:auto;padding:0 14px 14px}
+/* 页签改成顶部抽屉后，这一块只剩内容区 */
+.mt-body{flex:1 1 auto;overflow-y:auto;padding:2px 14px 16px;min-height:0}
 .mt-empty{padding:34px 12px;text-align:center;color:#6f7b8b;font-size:12.5px;line-height:1.7}
 .mt-btn{height:30px;padding:0 13px;border-radius:9px;border:1px solid rgba(255,255,255,.13);
   background:rgba(255,255,255,.06);color:#dfe6ef;font-size:12.5px;cursor:pointer}
@@ -117,6 +136,8 @@
   border-radius:9px;padding:8px 10px;color:#eef2f7;font-size:12.5px;font-family:inherit;outline:none}
 .mt-in:focus{border-color:rgba(226,86,63,.6)}
 .mt-lb{font-size:11.5px;color:#8b96a6;margin:10px 0 5px;display:block}
+.mt-lb2{font-size:11.5px;color:#8b96a6;flex:0 0 auto}
+.mt-in.mt-num{width:58px!important;flex:0 0 auto;text-align:center;padding:6px 4px}
 
 /* 白板 */
 #videoGrid .tile.mt-group-hide{display:none!important}
@@ -153,8 +174,10 @@
 .mt-note{white-space:pre-wrap;font-size:12px;color:#cfd8e4;line-height:1.75;
   background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:11px}
 @media(max-width:760px){
-  .mt-sheet{right:8px;left:8px;top:52px;bottom:84px;width:auto;max-width:none;
-    border-radius:14px}
+  .mt-drawer{top:112px;bottom:auto;max-width:calc(100vw - 16px);padding:5px}
+  .mt-dr{width:57px;padding:8px 2px 6px;font-size:10.5px;gap:5px}
+  .mt-dr svg{width:18px;height:18px}
+  .mt-sheet{max-height:calc(100vh - 150px)}
   .mt-banner{top:50px;font-size:11.5px;padding:6px 11px}
   .mt-bd-bar{padding:6px 8px;gap:3px}
   .mt-tool{width:27px;height:27px}
@@ -189,6 +212,14 @@
     eraser: '<svg viewBox="0 0 24 24"><path d="M8 20l-4-4 9-9 4 4-9 9z"/><path d="M11 8l5 5"/><path d="M4 20h16"/></svg>',
     undo: '<svg viewBox="0 0 24 24"><path d="M4 10h9a5 5 0 010 10h-4"/><path d="M8 6l-4 4 4 4"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+    // 抽屉里的七个工具
+    vote: '<svg viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>',
+    qa: '<svg viewBox="0 0 24 24"><path d="M20 14.5A2.5 2.5 0 0117.5 17H9l-5 4V5.5A2.5 2.5 0 016.5 3h11A2.5 2.5 0 0120 5.5z"/><path d="M8.5 8h7M8.5 11.5h4.5"/></svg>',
+    hand: '<svg viewBox="0 0 24 24"><path d="M7.5 12V7a1.4 1.4 0 012.8 0v4.6M10.3 11.6V4.8a1.4 1.4 0 012.8 0v6.8M13.1 11.6V6.2a1.4 1.4 0 012.8 0V13"/><path d="M15.9 10.6a1.4 1.4 0 012.8.6v3.6a6 6 0 01-6 6h-1a6 6 0 01-5.2-3l-2.3-4a1.5 1.5 0 012.6-1.5l1.7 2.7"/></svg>',
+    bko: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="7" height="7" rx="1.6"/><rect x="13.5" y="4" width="7" height="7" rx="1.6"/><rect x="8.5" y="13.5" width="7" height="7" rx="1.6"/></svg>',
+    board: '<svg viewBox="0 0 24 24"><rect x="3" y="3.5" width="18" height="13" rx="2"/><path d="M12 16.5V21M8 21h8"/><path d="M7.5 12l3-3.5 2.5 2 3.5-4"/></svg>',
+    rec: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6"/></svg>',
+    note: '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/><path d="M8.5 13h7M8.5 16.5h4.5"/></svg>',
   };
 
   function buildUI() {
@@ -202,10 +233,11 @@
       b.className = 'ctrl';
       b.id = 'mtBtn';
       b.title = '会议工具';
-      b.innerHTML = IC.tools;
+      // 尺寸靠 .ic 这条既有规则给，别再让 svg 裸着进按钮
+      b.innerHTML = IC.tools.replace('<svg ', '<svg class="ic" ');
       const anchor = document.getElementById('fullBtn');
       if (anchor) ctrl.insertBefore(b, anchor); else ctrl.appendChild(b);
-      b.addEventListener('click', () => openSheet());
+      b.addEventListener('click', (e) => { e.stopPropagation(); toggleDrawer(); });
     }
 
     // 顶栏按钮（手机）
@@ -214,31 +246,46 @@
       const b = document.createElement('button');
       b.className = 'mb-btn mt-bar-btn';
       b.id = 'mtBarBtn';
-      b.innerHTML = IC.tools.replace('<svg ', '<svg width="14" height="14" ') + '<span>工具</span>';
+      b.innerHTML = IC.tools.replace('<svg ', '<svg class="ic" ') + '<span>工具</span>';
       // 顶栏是 flex 且前面有弹性占位，按钮必须显式不收缩，否则会被挤成一条线
       b.style.flex = '0 0 auto';
       b.style.flexShrink = '0';
       bar.appendChild(b);
-      b.addEventListener('click', () => openSheet());
+      b.addEventListener('click', (e) => { e.stopPropagation(); toggleDrawer(); });
     }
 
-    // 面板
+    // 遮罩：工具弹窗打开时压暗周围，点一下就关
+    const scrim = document.createElement('div');
+    scrim.className = 'mt-scrim';
+    scrim.id = 'mtScrim';
+    document.body.appendChild(scrim);
+    scrim.addEventListener('click', () => closeSheet());
+
+    // 抽屉：从按钮下方滑出一排工具图标
+    const DRAWER = [
+      ['vote', '投票', IC.vote],
+      ['qa', '问答', IC.qa],
+      ['hand', '举手', IC.hand],
+      ['bko', '分组', IC.bko],
+      ['board', '白板', IC.board],
+      ['rec', '录制', IC.rec],
+      ['note', '小结', IC.note],
+    ];
+    const drawer = document.createElement('div');
+    drawer.className = 'mt-drawer';
+    drawer.id = 'mtDrawer';
+    drawer.innerHTML = DRAWER.map(([k, label, ic]) =>
+      `<button class="mt-dr" data-dr="${k}" title="${label}">${ic}<span>${label}</span></button>`).join('');
+    document.body.appendChild(drawer);
+
+    // 工具弹窗：屏幕正中的窄窗
     const sheet = document.createElement('div');
     sheet.className = 'mt-sheet';
     sheet.id = 'mtSheet';
     sheet.innerHTML = `
       <div class="mt-head">
-        <div class="mt-title">会议工具</div>
+        <div class="mt-title" id="mtTitle">会议工具</div>
         <button class="mt-x" id="mtClose" title="关闭">×</button>
-      </div>
-      <div class="mt-tabs" id="mtTabs">
-        <button class="mt-tab on" data-tab="vote">投票</button>
-        <button class="mt-tab" data-tab="qa">问答</button>
-        <button class="mt-tab" data-tab="hand">举手</button>
-        <button class="mt-tab" data-tab="bko">分组</button>
-        <button class="mt-tab" data-tab="board">白板</button>
-        <button class="mt-tab" data-tab="rec">录制</button>
-        <button class="mt-tab" data-tab="note">小结</button>
       </div>
       <div class="mt-body" id="mtBody"></div>`;
     document.body.appendChild(sheet);
@@ -282,15 +329,31 @@
   function bindUI() {
     const $ = (id) => document.getElementById(id);
     $('mtClose').addEventListener('click', () => closeSheet());
-    $('mtTabs').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-tab]');
+
+    // 抽屉里点工具：白板是整屏图层，其余都在正中弹窗里展开
+    $('mtDrawer').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-dr]');
       if (!b) return;
-      // 白板不是面板内的一个页签，它是整屏图层，点一下直接升起来
-      if (b.dataset.tab === 'board') { openBoard(); return; }
-      tab = b.dataset.tab;
-      [...$('mtTabs').children].forEach((x) => x.classList.toggle('on', x === b));
-      render();
+      const k = b.dataset.dr;
+      if (k === 'board') { closeDrawer(); closeSheet(); openBoard(); return; }
+      openSheet(k);
     });
+
+    // 点空白处收起抽屉；点弹窗外面的暗色遮罩由 scrim 自己处理
+    document.addEventListener('click', (e) => {
+      const d = document.getElementById('mtDrawer');
+      if (!d || !d.classList.contains('show')) return;
+      if (e.target.closest('#mtDrawer') || e.target.closest('#mtBtn') || e.target.closest('#mtBarBtn')) return;
+      closeDrawer();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      const d = document.getElementById('mtDrawer');
+      if (d && d.classList.contains('show')) { closeDrawer(); return; }
+      closeSheet();
+    });
+
     $('mtBdClose').addEventListener('click', () => closeBoard());
     document.querySelectorAll('[data-tool]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -319,23 +382,48 @@
   }
 
   // ============================================================
-  // 面板开关
+  // 抽屉与弹窗
   // ============================================================
+  const TITLE = {
+    vote: '投票', qa: '问答', hand: '举手队列',
+    bko: '分组讨论', rec: '会议录制', note: '会议小结',
+  };
+
+  function openDrawer() {
+    if (!built) buildUI();
+    const d = document.getElementById('mtDrawer');
+    if (d) d.classList.add('show');
+  }
+  function closeDrawer() {
+    const d = document.getElementById('mtDrawer');
+    if (d) d.classList.remove('show');
+  }
+  function toggleDrawer() {
+    const d = document.getElementById('mtDrawer');
+    if (d && d.classList.contains('show')) closeDrawer(); else openDrawer();
+  }
+
   function openSheet(t) {
     if (!built) buildUI();
-    if (t) {
-      tab = t;
-      document.querySelectorAll('#mtTabs [data-tab]').forEach((x) => x.classList.toggle('on', x.dataset.tab === t));
-    }
-    document.getElementById('mtSheet').classList.add('show');
-    // 面板和右侧会中消息抢同一块地方，打开一个就收起另一个
+    closeDrawer();
+    if (t) tab = t;
+    const title = document.getElementById('mtTitle');
+    if (title) title.textContent = TITLE[tab] || '会议工具';
+    const sheet = document.getElementById('mtSheet');
+    if (sheet) sheet.classList.add('show');
+    const scrim = document.getElementById('mtScrim');
+    if (scrim) scrim.classList.add('show');
+    // 弹窗盖住右侧会中消息，就没必要再让底下那栏挤着了
     const side = document.querySelector('.meeting-side');
     if (side && window.innerWidth > 760) side.classList.add('mt-hide');
     render();
   }
   function closeSheet() {
+    closeDrawer();
     const s = document.getElementById('mtSheet');
     if (s) s.classList.remove('show');
+    const scrim = document.getElementById('mtScrim');
+    if (scrim) scrim.classList.remove('show');
     const side = document.querySelector('.meeting-side');
     if (side) side.classList.remove('mt-hide');
   }
@@ -364,7 +452,8 @@
     const n = S.polls.size + S.qa.size + S.hands.length;
     const b = document.getElementById('mtBarBtn');
     if (b) {
-      b.innerHTML = IC.tools + '<span>工具</span>' + (n ? `<span class="dot-n">${n}</span>` : '');
+      b.innerHTML = IC.tools.replace('<svg ', '<svg class="ic" ')
+        + '<span>工具</span>' + (n ? `<span class="dot-n">${n}</span>` : '');
     }
   }
 
@@ -377,7 +466,7 @@
 
   function viewVote() {
     const list = [...S.polls.values()].sort((a, b) => b.ts - a.ts);
-    const head = `<div class="mt-row" style="margin-top:2px">
+    const head = `<div class="mt-row" style="margin-top:14px">
       <button class="mt-btn primary" data-act="new-poll">发起投票</button>
       <span style="font-size:11.5px;color:#6f7b8b">投票内容只走端到端加密通道</span>
     </div>`;
@@ -484,7 +573,7 @@
   // ---------- 问答 ----------
   function viewQA() {
     const list = [...S.qa.values()].sort((a, b) => (b.ups.size - a.ups.size) || (a.ts - b.ts));
-    const head = `<div class="mt-row" style="margin-top:2px">
+    const head = `<div class="mt-row" style="margin-top:14px">
       <button class="mt-btn primary" data-act="new-qa">提问</button>
       <span style="font-size:11.5px;color:#6f7b8b">按点赞数排序</span>
     </div>`;
@@ -541,7 +630,7 @@
   // ---------- 举手 ----------
   function viewHand() {
     const host = (C.perms.rank || 0) >= 1;
-    const head = `<div class="mt-row" style="margin-top:2px">
+    const head = `<div class="mt-row" style="margin-top:14px">
       <button class="mt-btn primary" data-act="raise">举手排队</button>
       <button class="mt-btn" data-act="lower">放下手</button>
       ${host ? '<button class="mt-btn" data-act="lower-all">全部放下</button>' : ''}
@@ -570,23 +659,23 @@
     let top = '';
     if (host) {
       top = b.open
-        ? `<div class="mt-row" style="margin-top:2px">
+        ? `<div class="mt-row" style="margin-top:14px">
              <button class="mt-btn primary" data-act="bko-close">结束分组，全员回主会场</button>
              <span style="font-size:12px;color:#ff9a86;font-variant-numeric:tabular-nums">剩余 ${mm}:${ss}</span>
            </div>`
-        : `<div class="mt-row" style="margin-top:2px">
+        : `<div class="mt-row" style="margin-top:14px">
              <button class="mt-btn primary" data-act="bko-open">开始分组讨论</button>
            </div>
-           <div class="mt-row">
-             <span style="font-size:11.5px;color:#6f7b8b">组数</span>
-             <input class="mt-in" id="bkoN" type="number" min="2" max="8" value="2" style="width:64px">
-             <span style="font-size:11.5px;color:#6f7b8b">分钟</span>
-             <input class="mt-in" id="bkoM" type="number" min="1" max="120" value="10" style="width:64px">
+           <div class="mt-row" style="margin-top:10px">
+             <span class="mt-lb2">组数</span>
+             <input class="mt-in mt-num" id="bkoN" type="number" min="2" max="8" value="2">
+             <span class="mt-lb2">分钟</span>
+             <input class="mt-in mt-num" id="bkoM" type="number" min="1" max="120" value="10">
            </div>`;
     } else if (!b.open) {
       top = '<div class="mt-empty">还没分组。主持人开始分组后，这里会显示你在第几组。</div>';
     } else {
-      top = `<div class="mt-row" style="margin-top:2px;font-size:12px;color:#ff9a86;font-variant-numeric:tabular-nums">剩余 ${mm}:${ss}</div>`;
+      top = `<div class="mt-row" style="margin-top:14px;font-size:12px;color:#ff9a86;font-variant-numeric:tabular-nums">剩余 ${mm}:${ss}</div>`;
     }
 
     if (!b.open || !b.groups.length) return top;
@@ -676,7 +765,7 @@
 
   function viewNote() {
     const text = S.note || buildNote();
-    return `<div class="mt-row" style="margin-top:2px">
+    return `<div class="mt-row" style="margin-top:14px">
         <button class="mt-btn primary" data-act="note-make">重新生成</button>
         <button class="mt-btn" data-act="note-copy">复制</button>
         <button class="mt-btn" data-act="note-save">下载 .md</button>
@@ -1406,7 +1495,7 @@
 
   window.MeetTools = {
     init, destroy, onPeerMessage, onServerMessage, onHostCmd,
-    openSheet, openBoard: openWhiteboard, buildNote,
+    openSheet, openDrawer, closeDrawer, openBoard: openWhiteboard, buildNote,
     _state: S,
   };
 })();

@@ -45,7 +45,7 @@ const CDN_ASSETS = {
   'qrcode.js': process.env.CDN_QR || 'https://aka.doubaocdn.com/s/DJpv2NryOA',
   // 会议工具模块也走 CDN：它和 app.js 必须同版本，
   // 放同一批上传、同时换短链，新旧就不会错配
-  'meet-tools.js': process.env.CDN_MT || 'https://aka.doubaocdn.com/s/sqwvuiMoMy',
+  'meet-tools.js': process.env.CDN_MT || 'https://aka.doubaocdn.com/s/qvNlfnKxQa',
 };
 
 // 把 index.html 里的本地引用换成 CDN，并带上「失败自动回退同源」的兜底
