@@ -40,7 +40,7 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
 
 // 这几个地址是可选的加速通道，留空就纯走同源
 const CDN_ASSETS = {
-  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/ba3B2dQUqh',
+  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/tApxKwmrEO',
   'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/UAVLOTnVRm',
   'qrcode.js': process.env.CDN_QR || 'https://aka.doubaocdn.com/s/DJpv2NryOA',
   // 会议工具模块也走 CDN：它和 app.js 必须同版本，

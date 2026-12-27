@@ -1,4 +1,4 @@
-/* SecureSpace v1.0.1
+/* SecureSpace v1.0.2
  * 多人 Mesh · E2EE 群聊 · 分片文件 · 多人会议 · 屏幕共享 · 传输加密开关
  */
 'use strict';
@@ -64,7 +64,8 @@ const prefs = {
   quality: 480,        // 360 | 480 | 720
   mirror: true,        // 本地预览镜像
   smooth: 45, bright: 20, tone: 15,  // 美颜三档强度
-  beauty: false        // 进会时是否自动开美颜
+  beauty: false,       // 进会时是否自动开美颜
+  denoise: false       // 进会时是否自动开智能降噪
 };
 let roomKey = '';        // 由密码派生，不保存明文
 let forcedNode = '';     // 桌面版发起会议时，本机信令地址优先
@@ -1394,6 +1395,8 @@ async function startMeeting() {
   startDiagLoop();
   // 上次开着美颜、这次一进来就继续开，摄像头轨道已经就位
   if (prefs.beauty && cameraTrack) beautyStart();
+  // 上次开着降噪也一样；模型要几秒钟，不挡住进会
+  if (prefs.denoise && window.Denoise) window.Denoise.start();
   mountMeetTools();
 }
 
@@ -1875,6 +1878,8 @@ async function switchMic(id) {
   if (!localStream) localStream = new MediaStream();
   track.enabled = micOn;
   localStream.addTrack(track);
+  // 降噪链跟着换源，否则还在处理已经被停掉的那条老轨道
+  if (window.Denoise && window.Denoise.isOn()) window.Denoise.rebuild();
   peers.forEach((p, pid) => syncMediaToPeer(pid));
   renderLocalPreview();
   toast('麦克风已切换');
@@ -2082,9 +2087,46 @@ function openDevicePanel(force) {
   const el = $('devicePanel');
   if (!el) return;
   const open = typeof force === 'boolean' ? force : !el.classList.contains('show');
-  if (open) refreshDeviceList();
+  if (open) { refreshDeviceList(); syncDenoiseUI(); }
   el.classList.toggle('show', open);
   if ($('sheetMask')) $('sheetMask').classList.toggle('show', open);
+}
+
+// ---------- 智能降噪 ----------
+function syncDenoiseUI() {
+  const sw = $('denoiseSwitch');
+  const hint = $('denoiseHint');
+  const D = window.Denoise;
+  const on = !!(D && D.isOn());
+  if (sw) sw.classList.toggle('on', on);
+  if (!hint) return;
+  if (!D || !D.supported()) {
+    hint.textContent = '这个环境不支持音频工作线程，降噪开不了。';
+    return;
+  }
+  if (!inMeeting) {
+    hint.textContent = '进会议后才能开。开着进会的话下次会自动接上。';
+  } else if (D.isBusy()) {
+    hint.textContent = '正在加载降噪模型…';
+  } else if (on) {
+    hint.textContent = '已开启：键盘声、风扇声、空调声会被压下去，人声保留。';
+  } else if (D.lastError()) {
+    hint.textContent = '上次没起来：' + D.lastError();
+  } else {
+    hint.textContent = '在浏览器降噪之上再压一层，键盘声、风扇声、空调声会明显干净。';
+  }
+}
+
+async function toggleDenoise() {
+  const D = window.Denoise;
+  if (!D) return;
+  if (!inMeeting) { toast('进会议后才能开降噪'); return; }
+  const sw = $('denoiseSwitch');
+  if (sw) sw.classList.toggle('on', !D.isOn());
+  if ($('denoiseHint')) $('denoiseHint').textContent = D.isOn() ? '正在关闭…' : '正在加载降噪模型…';
+  const next = D.isOn() ? await D.set(false) : await D.start();
+  syncDenoiseUI();
+  if (next) toast('智能降噪已开启');
 }
 
 function openBeautyPanel(force) {
@@ -3290,6 +3332,8 @@ if ($('beautyClose')) $('beautyClose').onclick = () => openBeautyPanel(false);
 if ($('camSelect')) $('camSelect').onchange = (e) => switchCamera(e.target.value);
 if ($('micSelect')) $('micSelect').onchange = (e) => switchMic(e.target.value);
 if ($('spkSelect')) $('spkSelect').onchange = (e) => switchSpeaker(e.target.value);
+if ($('denoiseSwitch')) $('denoiseSwitch').onclick = () => toggleDenoise();
+if (window.Denoise) window.Denoise.onChange(() => syncDenoiseUI());
 if ($('qualitySeg')) $('qualitySeg').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-q]');
   if (b) applyQuality(b.dataset.q);

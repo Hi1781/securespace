@@ -561,6 +561,13 @@
       <div class="set-hint" id="spkHint">切换扬声器需要浏览器支持音频输出选择。</div>
     </div>
     <div class="set-block">
+      <div class="set-row">
+        <span class="set-desc">智能降噪</span>
+        <button class="switch" id="denoiseSwitch" type="button"><span class="knob"></span></button>
+      </div>
+      <div class="set-hint" id="denoiseHint">在浏览器降噪之上再压一层，键盘声、风扇声、空调声会明显干净。</div>
+    </div>
+    <div class="set-block">
       <div class="set-label">画质</div>
       <div class="seg" id="qualitySeg">
         <button class="seg-item" data-q="360" type="button">流畅</button>
@@ -593,6 +600,7 @@
 
 <script src="qrcode.js"></script>
 <script src="meet-tools.js"></script>
+<script src="denoise.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
