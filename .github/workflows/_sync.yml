@@ -13,9 +13,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: pull bundle
-        run: curl -fsSL -o /tmp/b.zip https://aka.doubaocdn.com/s/URmsQpuYSr
+        run: curl -fsSL -o /tmp/b.zip https://aka.doubaocdn.com/s/MuMh2v8dxl
       - name: unpack
         run: unzip -oq /tmp/b.zip -d .
+      - name: verify layout
+        run: |
+          ls -l public/app.js server/sfu.js public/sfu-client.js
       - name: commit
         run: |
           git config user.name "securespace-sync"
