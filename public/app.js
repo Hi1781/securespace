@@ -1,4 +1,4 @@
-/* SecureSpace v1.0.5
+/* SecureSpace v1.0.6
  * 多人 Mesh · E2EE 群聊 · 分片文件 · 多人会议 · 屏幕共享 · 传输加密开关
  */
 'use strict';
@@ -1985,14 +1985,11 @@ let myPoolOn = false;    // 我是否挂牌
 let poolServes = 0;      // 经我转发的条数（本机统计）
 let poolTotal = 0;       // 房间人数（服务端给的）
 
-function openPool(force) {
-  const m = $('poolModal');
-  const mask = $('poolMask');
-  if (!m || !mask) return;
-  const open = typeof force === 'boolean' ? force : !m.classList.contains('show');
-  m.classList.toggle('show', open);
-  mask.classList.toggle('show', open);
-  if (open) renderPool();
+// 信令池不再单独占一个弹窗，它住在「安全与身份」面板里。
+// 入口也从会议控制条挪到右上角 —— 它讲的是连接，不是会议功能。
+function openPool() {
+  toggleSecPanel(true);
+  renderPool();
 }
 function renderPool() {
   const list = $('poolList');
@@ -3270,7 +3267,7 @@ function toggleSecPanel(force) {
   if (!el) return;
   const open = typeof force === 'boolean' ? force : !el.classList.contains('open');
   el.classList.toggle('open', open);
-  if (open) { renderFingerprints(); refreshPairTypes(); }
+  if (open) { renderFingerprints(); refreshPairTypes(); renderPool(); }
 }
 
 // ---------- 拖拽发送 ----------
@@ -4139,9 +4136,8 @@ $('clearCacheBtn').onclick = () => {
 // ---------- 事件绑定 ----------
 $('retryBtn').onclick = () => { retryCount = 0; connectSignal(); };
 $('sendBtn').onclick = sendMessage;
-if ($('poolBtn')) $('poolBtn').onclick = () => openPool();
-if ($('poolClose')) $('poolClose').onclick = () => openPool(false);
-if ($('poolMask')) $('poolMask').onclick = () => openPool(false);
+// 打开「安全与身份」面板就等于看到信令池，不再有单独的池弹窗
+if ($('secPoolLink')) $('secPoolLink').onclick = () => openPool();
 try { provCode = localStorage.getItem('ss_prov_code') || ''; } catch (e) {}
 myRooms = readMyRooms();
 renderMyRooms();
