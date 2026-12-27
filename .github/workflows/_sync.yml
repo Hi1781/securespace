@@ -1,0 +1,26 @@
+name: sync-from-cdn
+# 用途：把 CDN 上的发行包里的源码同步进仓库。
+# 只在改动本文件时触发，避免同步产生的提交再触发自己。
+on:
+  push:
+    paths:
+      - '.github/workflows/_sync.yml'
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: pull bundle
+        run: curl -fsSL -o /tmp/b.zip https://aka.doubaocdn.com/s/0TU9mWV15u
+      - name: unpack
+        run: unzip -oq /tmp/b.zip -d .
+      - name: commit
+        run: |
+          git config user.name "securespace-sync"
+          git config user.email "sync@users.noreply.github.com"
+          git add -A public server package.json
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git commit -m "chore(release): sync 1.0.0 sources from bundle"
+          git push
