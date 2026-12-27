@@ -404,7 +404,26 @@
       </div>
     </div>
 
+    <div class="pin-bar" id="pinBar">
+      <svg class="pb-ic" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4H6l4-4-1-6z"/></svg>
+      <span class="pb-name"></span>
+      <span class="pb-text"></span>
+      <button type="button" class="pb-close" id="pinClose" title="取消置顶">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
     <div class="chat-input">
+      <div class="reply-bar" id="replyBar">
+        <div class="rb-main">
+          <span class="rb-label">回复</span>
+          <span class="rb-name"></span>
+          <span class="rb-text"></span>
+        </div>
+        <button type="button" class="rb-close" id="replyClose" title="取消回复">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
       <div class="input-box">
         <textarea id="msgInput" placeholder="输入消息，回车发送"></textarea>
         <div class="input-tools">
@@ -548,6 +567,14 @@
   </div>
   <div class="sheet-body">
     <div class="set-block">
+      <div class="set-label">会议模式</div>
+      <div class="seg" id="modeSeg">
+        <button class="seg-item active" data-m="p2p" type="button">点对点</button>
+        <button class="seg-item" data-m="big" type="button">大房间</button>
+      </div>
+      <div class="set-hint" id="modeHint">4 人以内点对点最省心；5 人以上换大房间，上行不会再被撑爆。代价是媒体要过服务器。</div>
+    </div>
+    <div class="set-block">
       <div class="set-label">摄像头</div>
       <select class="dev-select" id="camSelect"><option value="">默认设备</option></select>
     </div>
@@ -601,6 +628,7 @@
 <script src="qrcode.js"></script>
 <script src="meet-tools.js"></script>
 <script src="denoise.js"></script>
+<script src="sfu-client.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

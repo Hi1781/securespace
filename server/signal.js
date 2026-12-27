@@ -40,8 +40,10 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
 
 // 这几个地址是可选的加速通道，留空就纯走同源
 const CDN_ASSETS = {
-  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/tApxKwmrEO',
-  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/UAVLOTnVRm',
+  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/uUb8svUAmI',
+  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/tKGgOl9MlH',
+  // 大房间客户端也要能走 CDN，否则桌面版/单文件版连不上 /sfu
+  'sfu-client.js': process.env.CDN_SFU || 'https://aka.doubaocdn.com/s/1SaWNRHRSz',
   'qrcode.js': process.env.CDN_QR || 'https://aka.doubaocdn.com/s/DJpv2NryOA',
   // 会议工具模块也走 CDN：它和 app.js 必须同版本，
   // 放同一批上传、同时换短链，新旧就不会错配
@@ -137,7 +139,29 @@ function iceServers() {
 }
 
 // ---------- 信令 WebSocket ----------
-const wss = new WebSocketServer({ server, path: '/ws' });
+// 统一用 noServer + 手动按 path 分发。
+// 原因见 sfu.js 顶部注释：两个 {server, path} 实例共用一个 http server 会互相打断握手。
+const wss = new WebSocketServer({ noServer: true });
+let sfuWss = null;
+try {
+  sfuWss = require('./sfu').createSfu();
+} catch (e) {
+  console.log('[sfu] 大房间模式未启用：' + (e && e.message));
+}
+server.on('upgrade', (req, socket, head) => {
+  let pathname = '/';
+  try { pathname = new URL(req.url, 'http://localhost').pathname; } catch (e) { pathname = (req.url || '/').split('?')[0]; }
+  if (pathname === '/sfu') {
+    if (!sfuWss) { try { socket.destroy(); } catch (e) {} return; }
+    sfuWss.handleUpgrade(req, socket, head, (ws) => sfuWss.emit('connection', ws, req));
+    return;
+  }
+  if (pathname === '/ws') {
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+    return;
+  }
+  try { socket.destroy(); } catch (e) {}
+});
 
 // 房间状态。
 // 关键点：谁是主持人由服务端裁定，客户端自己说了不算。
@@ -315,6 +339,16 @@ function pushHostState(r) {
   });
 }
 
+// 大房间（SFU）模式下媒体都过服务器了，聊天也没有 mesh 数据通道可走，
+// 所以给房间加一条中继：服务端只做转发、不落盘、不进日志。
+// Mesh 模式仍然走端到端加密的数据通道，不经过这里。
+function relayToRoom(r, fromWs, msg) {
+  r.members.forEach((m) => {
+    if (m.ws === fromWs) return;
+    send(m.ws, { type: 'relay', from: fromWs.id, payload: msg.payload, kind: String(msg.kind || '').slice(0, 16) });
+  });
+}
+
 function broadcast(r, msg, exceptId) {
   r.members.forEach((m, id) => {
     if (id !== exceptId) send(m.ws, msg);
@@ -355,6 +389,14 @@ wss.on('connection', (ws) => {
     }
 
     switch (msg.type) {
+      // 大房间模式下的消息中继：服务端只转发，不存不记
+      case 'relay': {
+        const rr = ws.room ? rooms.get(ws.room) : null;
+        if (!rr || !rr.members.has(ws.id)) return;
+        if (typeof msg.payload !== 'string' || msg.payload.length > 512 * 1024) return;
+        relayToRoom(rr, ws, msg);
+        return;
+      }
       case 'join': {
         const roomName = String(msg.room || 'default');
         // 客户端只发 PBKDF2 派生值，服务端只存它的哈希，从不接触密码原文

@@ -1,4 +1,4 @@
-/* SecureSpace v1.0.2
+/* SecureSpace v1.0.3
  * 多人 Mesh · E2EE 群聊 · 分片文件 · 多人会议 · 屏幕共享 · 传输加密开关
  */
 'use strict';
@@ -65,7 +65,8 @@ const prefs = {
   mirror: true,        // 本地预览镜像
   smooth: 45, bright: 20, tone: 15,  // 美颜三档强度
   beauty: false,       // 进会时是否自动开美颜
-  denoise: false       // 进会时是否自动开智能降噪
+  denoise: false,      // 进会时是否自动开智能降噪
+  bigRoom: false       // 上次是否用的大房间模式（服务器转发）
 };
 let roomKey = '';        // 由密码派生，不保存明文
 let forcedNode = '';     // 桌面版发起会议时，本机信令地址优先
@@ -216,6 +217,14 @@ async function connectSignal() {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     switch (msg.type) {
+      // 大房间模式下服务端转发的消息（聊天、工具事件）。这条路径不加密，服务端可见。
+      case 'relay': {
+        let payload = null;
+        try { payload = JSON.parse(msg.payload); } catch { break; }
+        if (!payload || typeof payload.kind !== 'string') break;
+        handleRelay(msg.from, payload);
+        break;
+      }
       case 'peers':
         selfId = msg.selfId;
         if (Array.isArray(msg.iceServers) && msg.iceServers.length) iceServers = msg.iceServers;
@@ -997,8 +1006,8 @@ function handleMessage(id, msg) {
   if (!peer) return;
   switch (msg.kind) {
     case 'chat': {
-      renderMessage(msg.from, msg.text, false, false, Date.now(), msg.mid);
-      pushHistory({ t: 'chat', n: msg.from, text: msg.text, ts: Date.now(), mine: false, mid: msg.mid });
+      renderMessage(msg.from, msg.text, false, false, Date.now(), msg.mid, undefined, msg.reply ? { reply: msg.reply } : null);
+      pushHistory({ t: 'chat', n: msg.from, text: msg.text, ts: Date.now(), mine: false, mid: msg.mid, ...(msg.reply ? { reply: msg.reply } : {}) });
       if (msg.mid) {
         secureSend(id, { kind: 'receipt', mid: msg.mid, state: 'delivered' });
         if (document.visibilityState === 'visible') {
@@ -1020,6 +1029,19 @@ function handleMessage(id, msg) {
     case 'meet-chat':
       renderMeetChat(msg.from, msg.text, false);
       break;
+    case 'recall': {
+      const el = document.querySelector('.msg[data-mid="' + CSS.escape(String(msg.mid || '')) + '"]');
+      markRecalled(el);
+      const arr = readHist();
+      const rec = arr.find((e) => e.mid === msg.mid);
+      if (rec) { rec.rc = true; rec.text = ''; writeHist(arr); }
+      break;
+    }
+    case 'pin': {
+      pinnedMid = msg.on ? msg.mid : (pinnedMid === msg.mid ? null : pinnedMid);
+      syncPinBar();
+      break;
+    }
     case 'relay-media':
       // 中继来的音视频帧：不落历史、不走消息渲染，直接进播放管线
       if (msg.k === 'a') rmPushAudio(id, msg.d);
@@ -1082,24 +1104,61 @@ function appendTimeSep(ts) {
   body.appendChild(d);
 }
 
-function renderMessage(name, text, mine, fromHistory, ts, mid, tickState) {
+function renderMessage(name, text, mine, fromHistory, ts, mid, tickState, extra) {
   const empty = $('emptyState'); if (empty) empty.remove();
   const body = $('chatBody');
   const t = ts || Date.now();
   if (needTimeSep(t)) { appendTimeSep(t); lastMsgTs = t; }
+  const ex = extra || {};
   const msg = document.createElement('div');
-  msg.className = 'msg' + (mine ? ' mine' : '');
+  msg.className = 'msg' + (mine ? ' mine' : '') + (ex.recalled ? ' recalled' : '');
   if (mid) msg.dataset.mid = mid;
-  const av = mine ? 'av' : avClass(name);
   const avCls = mine ? avClass(myName, prefs.color) : avClass(name);
+
+  // 回复引用：只存被引用那条的名字和摘要，不复制原文全文，避免历史膨胀
+  const quote = ex.reply
+    ? `<div class="m-quote" data-ref="${escapeHtml(String(ex.reply.mid || ''))}">
+         <span class="mq-name"></span><span class="mq-text"></span>
+       </div>`
+    : '';
+
   msg.innerHTML = `
     <div class="avatar ${avCls}">${escapeHtml(avatarText(name))}</div>
     <div class="bubble">
       <div class="m-head"><span class="m-name">${escapeHtml(name)}</span><span class="m-time">${new Date(t).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</span></div>
+      ${quote}
       <div class="m-text"></div>
-      ${mine ? '<div class="m-foot"><span class="tick" data-state="' + (tickState || 'sent') + '"><svg viewBox="0 0 18 11"><path d="M1 6.2l3.1 3.1 6-6.6"/><path class="d2" d="M7.4 9.3l.9.9 6-6.6"/></svg></span></div>' : ''}
+      ${mine && !ex.recalled ? '<div class="m-foot"><span class="tick" data-state="' + (tickState || 'sent') + '"><svg viewBox="0 0 18 11"><path d="M1 6.2l3.1 3.1 6-6.6"/><path class="d2" d="M7.4 9.3l.9.9 6-6.6"/></svg></span></div>' : ''}
+      ${ex.recalled ? '' : '<div class="m-tools"><button type="button" data-act="reply" title="回复">回复</button>' + (mine ? '<button type="button" data-act="pin" title="置顶">置顶</button><button type="button" data-act="recall" title="撤回">撤回</button>' : '') + '</div>'}
     </div>`;
-  msg.querySelector('.m-text').textContent = text;
+
+  if (ex.reply) {
+    msg.querySelector('.mq-name').textContent = ex.reply.name || '';
+    msg.querySelector('.mq-text').textContent = ex.reply.text || '';
+    msg.querySelector('.m-quote').addEventListener('click', () => {
+      const target = ex.reply.mid && document.querySelector('.msg[data-mid="' + CSS.escape(ex.reply.mid) + '"]');
+      if (!target) return;
+      target.classList.add('flash');
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      setTimeout(() => target.classList.remove('flash'), 1200);
+    });
+  }
+
+  msg.querySelector('.m-text').textContent = ex.recalled ? '这条消息已撤回' : text;
+
+  const tools = msg.querySelector('.m-tools');
+  if (tools) {
+    tools.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-act]');
+      if (!btn) return;
+      ev.stopPropagation();
+      const act = btn.dataset.act;
+      if (act === 'reply') startReply(mid, name, text);
+      else if (act === 'pin') togglePin(mid);
+      else if (act === 'recall') recallMessage(mid);
+    });
+  }
+
   body.appendChild(msg);
   body.scrollTop = body.scrollHeight;
   return msg;
@@ -1213,11 +1272,20 @@ async function sendMessage() {
   clearDraft();
 
   const mid = 'm' + Date.now().toString(36) + (++msgSeq).toString(36);
-  const el = renderMessage(myName, text, true, false, Date.now(), mid, 'sent');
-  pushHistory({ t: 'chat', n: myName, text, ts: Date.now(), mine: true, mid });
+  const quote = replyTo ? { mid: replyTo.mid, name: replyTo.name, text: replyTo.text } : null;
+  const el = renderMessage(myName, text, true, false, Date.now(), mid, 'sent', quote ? { reply: quote } : null);
+  pushHistory({ t: 'chat', n: myName, text, ts: Date.now(), mine: true, mid, ...(quote ? { reply: quote } : {}) });
+  clearReply();
 
   const total = new Set(peers.keys());
   receipts.set(mid, { el, total, delivered: new Set(), read: new Set(), state: 'sent' });
+
+  if (bigRoomOn()) {
+    const ok = relaySend({ kind: 'chat', from: myName, text, mid, ...(quote ? { reply: quote } : {}) });
+    updateTick(mid, ok ? 'sent' : 'failed');
+    if (!ok) setConn('中继通道未就绪，消息已存本地');
+    return;
+  }
 
   if (peers.size === 0) {
     updateTick(mid, 'sent');
@@ -1228,7 +1296,7 @@ async function sendMessage() {
 
   let sent = 0, queued = 0;
   for (const id of peers.keys()) {
-    const r = await secureSend(id, { kind: 'chat', from: myName, text, mid });
+    const r = await secureSend(id, { kind: 'chat', from: myName, text, mid, ...(quote ? { reply: quote } : {}) });
     if (r === true) sent++; else if (r === 'queued') queued++;
   }
   if (sent === 0 && queued === 0) {
@@ -1238,6 +1306,124 @@ async function sendMessage() {
   } else if (sent === 0) {
     setConn('通道建立中，消息已排队待发');
   }
+}
+
+// 大房间模式下没有 mesh 数据通道，消息走服务端中继（服务端只转发，不落盘）
+function relaySend(obj) {
+  if (!ws || ws.readyState !== 1) return false;
+  try { ws.send(JSON.stringify({ type: 'relay', kind: obj.kind || '', payload: JSON.stringify(obj) })); return true; }
+  catch (e) { return false; }
+}
+function bigRoomOn() {
+  return !!(prefs.bigRoom && window.SfuClient && window.SfuClient.isOn && window.SfuClient.isOn());
+}
+function handleRelay(fromId, obj) {
+  switch (obj.kind) {
+    case 'chat': {
+      renderMessage(obj.from, obj.text, false, false, Date.now(), obj.mid, undefined, obj.reply ? { reply: obj.reply } : null);
+      pushHistory({ t: 'chat', n: obj.from, text: obj.text, ts: Date.now(), mine: false, mid: obj.mid, ...(obj.reply ? { reply: obj.reply } : {}) });
+      break;
+    }
+    case 'meet-chat':
+      renderMeetChat(obj.from, obj.text, false);
+      break;
+    case 'recall': {
+      const el = document.querySelector('.msg[data-mid="' + CSS.escape(String(obj.mid || '')) + '"]');
+      markRecalled(el);
+      const arr = readHist();
+      const rec = arr.find((e) => e.mid === obj.mid);
+      if (rec) { rec.rc = true; rec.text = ''; writeHist(arr); }
+      break;
+    }
+    case 'pin': {
+      pinnedMid = obj.on ? obj.mid : (pinnedMid === obj.mid ? null : pinnedMid);
+      syncPinBar();
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// ---------- 消息操作：回复 / 置顶 / 撤回 ----------
+let replyTo = null; // { mid, name, text }
+let pinnedMid = null;
+
+function startReply(mid, name, text) {
+  if (!mid) return;
+  replyTo = { mid, name, text: String(text || '').slice(0, 60) };
+  syncReplyBar();
+  const input = $('msgInput');
+  if (input && input.offsetParent) input.focus();
+}
+
+function clearReply() {
+  replyTo = null;
+  syncReplyBar();
+}
+
+function syncReplyBar() {
+  const bar = $('replyBar');
+  if (!bar) return;
+  if (!replyTo) { bar.classList.remove('show'); return; }
+  bar.classList.add('show');
+  const n = bar.querySelector('.rb-name');
+  const t = bar.querySelector('.rb-text');
+  if (n) n.textContent = replyTo.name;
+  if (t) t.textContent = replyTo.text;
+}
+
+function broadcastToRoom(obj) {
+  if (bigRoomOn()) { relaySend(obj); return; }
+  for (const id of peers.keys()) secureSend(id, obj);
+}
+
+function recallMessage(mid) {
+  if (!mid) return;
+  const el = document.querySelector('.msg[data-mid="' + CSS.escape(mid) + '"]');
+  if (!el) return;
+  markRecalled(el);
+  broadcastToRoom({ kind: 'recall', mid, from: myName });
+  const arr = readHist();
+  const rec = arr.find((e) => e.mid === mid);
+  if (rec) { rec.rc = true; rec.text = ''; writeHist(arr); }
+}
+
+function markRecalled(el) {
+  if (!el || el.classList.contains('recalled')) return;
+  el.classList.add('recalled');
+  const t = el.querySelector('.m-text');
+  if (t) t.textContent = '这条消息已撤回';
+  const q = el.querySelector('.m-quote'); if (q) q.remove();
+  const f = el.querySelector('.m-foot'); if (f) f.remove();
+  const tools = el.querySelector('.m-tools'); if (tools) tools.remove();
+}
+
+function togglePin(mid) {
+  if (!mid) return;
+  const on = pinnedMid !== mid;
+  pinnedMid = on ? mid : null;
+  syncPinBar();
+  broadcastToRoom({ kind: 'pin', mid, on, from: myName });
+}
+
+function syncPinBar() {
+  const bar = $('pinBar');
+  if (!bar) return;
+  if (!pinnedMid) { bar.classList.remove('show'); return; }
+  const el = document.querySelector('.msg[data-mid="' + CSS.escape(pinnedMid) + '"]');
+  const text = el ? (el.querySelector('.m-text') || {}).textContent || '' : '';
+  const name = el ? (el.querySelector('.m-name') || {}).textContent || '' : '';
+  bar.classList.add('show');
+  const n = bar.querySelector('.pb-name'); if (n) n.textContent = name;
+  const t = bar.querySelector('.pb-text'); if (t) t.textContent = text.slice(0, 80);
+}
+
+function readHist() {
+  try { return JSON.parse(localStorage.getItem(histKey()) || '[]'); } catch { return []; }
+}
+function writeHist(arr) {
+  try { localStorage.setItem(histKey(), JSON.stringify(arr)); } catch {}
 }
 
 function markRead(mid, peerId) {
@@ -1326,7 +1512,7 @@ function broadcastMediaState() {
 
 function syncMediaToPeer(id) {
   const p = peers.get(id);
-  if (!p || !p.pc) return;
+  if (!p || !p.pc || p.sfu) return;
   const at = localStream ? (localStream.getAudioTracks()[0] || null) : null;
   const vt = currentVideoTrack();
   // 清掉从未参与协商的重复 transceiver，避免下一次 offer 凭空多出 m-line
@@ -1397,6 +1583,7 @@ async function startMeeting() {
   if (prefs.beauty && cameraTrack) beautyStart();
   // 上次开着降噪也一样；模型要几秒钟，不挡住进会
   if (prefs.denoise && window.Denoise) window.Denoise.start();
+  if (prefs.bigRoom && window.SfuClient) setBigRoom(true);
   mountMeetTools();
 }
 
@@ -2087,7 +2274,7 @@ function openDevicePanel(force) {
   const el = $('devicePanel');
   if (!el) return;
   const open = typeof force === 'boolean' ? force : !el.classList.contains('show');
-  if (open) { refreshDeviceList(); syncDenoiseUI(); }
+  if (open) { refreshDeviceList(); syncDenoiseUI(); syncBigRoomUI(); }
   el.classList.toggle('show', open);
   if ($('sheetMask')) $('sheetMask').classList.toggle('show', open);
 }
@@ -2165,6 +2352,10 @@ async function sendMeetChat() {
   if (!text) return;
   el.value = '';
   renderMeetChat(myName, text, true);
+  if (bigRoomOn()) {
+    relaySend({ kind: 'meet-chat', from: myName, text });
+    return;
+  }
   for (const id of peers.keys()) {
     await secureSend(id, { kind: 'meet-chat', from: myName, text });
   }
@@ -2375,7 +2566,8 @@ function loadHistory() {
   lastMsgTs = 0;
   for (const e of arr) {
     if (e.t === 'chat') {
-      renderMessage(e.n, e.text, !!e.mine, true, e.ts, e.mid, e.mine ? 'read' : undefined);
+      renderMessage(e.n, e.text, !!e.mine, true, e.ts, e.mid, e.mine ? 'read' : undefined,
+        (e.reply || e.rc) ? { reply: e.reply || null, recalled: !!e.rc } : null);
     } else if (e.t === 'file') {
       const c = renderFileCard(e.n, e.name, e.size, null, !!e.mine, '');
       const meta = c.querySelector('.file-meta');
@@ -3253,6 +3445,13 @@ $('clearCacheBtn').onclick = () => {
 // ---------- 事件绑定 ----------
 $('retryBtn').onclick = () => { retryCount = 0; connectSignal(); };
 $('sendBtn').onclick = sendMessage;
+if ($('replyClose')) $('replyClose').onclick = clearReply;
+if ($('pinClose')) $('pinClose').onclick = () => { if (pinnedMid) togglePin(pinnedMid); };
+// Esc 先撤回复，再撤置顶
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (replyTo) { clearReply(); return; }
+});
 $('msgInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
 $('msgInput').addEventListener('input', () => { clearTimeout(window.__draftT); window.__draftT = setTimeout(saveDraft, 400); });
 $('fileBtn').onclick = () => $('fileInput').click();
@@ -3324,6 +3523,66 @@ if ($('wvCancel')) $('wvCancel').onclick = () => {
   backToForm('已离开等候席');
 };
 
+// ---- 大房间模式（SFU）----
+// 远端轨道不经过 peers Map，用影子 peer 直接交给 attachRemote 渲染，
+// 这样格子、音量、全屏这些 UI 一行都不用重写。
+function sfuAttach(id, name, stream) {
+  attachRemote(id, name, stream);
+}
+function sfuDetach(id) {
+  const tile = $('tile-' + id);
+  if (tile) tile.remove();
+  layoutGrid();
+  renderMeetPeople();
+}
+async function setBigRoom(on) {
+  if (!window.SfuClient) { toast('这个版本没有大房间模块'); return; }
+  if (on) {
+    if (!inMeeting) { toast('先开会议再切大房间'); return; }
+    if (!localStream || !localStream.getAudioTracks().length) { toast('没有麦克风，大房间只有画面'); }
+    try {
+      await window.SfuClient.join({ id: selfId, name: myName, room: room, stream: localStream });
+      prefs.bigRoom = true; savePrefs();
+      syncBigRoomUI('joined');
+      sysMeet('已切到大房间模式：媒体经服务器转发，人多时更稳');
+      // 大房间下不再给其他人建点对点音视频，聊天仍走原来的加密通道
+      peers.forEach((p, id) => { try { if (p.pc) p.pc.getSenders().forEach((s) => { if (s.track) s.replaceTrack(null).catch(() => {}); }); } catch (e) {} });
+    } catch (err) {
+      toast('大房间没连上：' + String((err && err.message) || err));
+      syncBigRoomUI('idle');
+    }
+  } else {
+    window.SfuClient.leave();
+    prefs.bigRoom = false; savePrefs();
+    syncBigRoomUI('idle');
+    sysMeet('已切回点对点模式：媒体不再经过服务器');
+    peers.forEach((p, id) => syncMediaToPeer(id));
+  }
+}
+function syncBigRoomUI(state) {
+  const seg = $('modeSeg');
+  if (seg) {
+    seg.querySelectorAll('.seg-item').forEach((b) => {
+      const want = b.dataset.m === 'big' ? !!prefs.bigRoom : !prefs.bigRoom;
+      b.classList.toggle('active', want);
+    });
+  }
+  const hint = $('modeHint');
+  if (hint) {
+    if (!window.SfuClient) hint.textContent = '当前版本没有打包大房间模块。';
+    else if (state === 'joined' || (state !== 'idle' && window.SfuClient.isOn())) hint.textContent = '已开启：媒体与会议聊天经服务器转发，上行只占一路。屏幕共享本模式暂不支持。';
+    else if (prefs.bigRoom) hint.textContent = '上次选的是大房间，进会后会自动接上。';
+    else hint.textContent = '4 人以内点对点最省心；5 人以上换大房间，上行不会再被撑爆。代价是媒体要过服务器。';
+  }
+}
+if (window.SfuClient) {
+  window.SfuClient.onTrack(sfuAttach);
+  window.SfuClient.onLeave(sfuDetach);
+  window.SfuClient.onState((st, d) => {
+    if (st === 'closed' || st === 'failed') toast('大房间连接断了，正在重连');
+  });
+}
+
 // ---- 设备与画面美化 ----
 if ($('devBtn')) $('devBtn').onclick = () => openDevicePanel();
 if ($('deviceClose')) $('deviceClose').onclick = () => openDevicePanel(false);
@@ -3333,6 +3592,10 @@ if ($('camSelect')) $('camSelect').onchange = (e) => switchCamera(e.target.value
 if ($('micSelect')) $('micSelect').onchange = (e) => switchMic(e.target.value);
 if ($('spkSelect')) $('spkSelect').onchange = (e) => switchSpeaker(e.target.value);
 if ($('denoiseSwitch')) $('denoiseSwitch').onclick = () => toggleDenoise();
+if ($('modeSeg')) $('modeSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-m]');
+  if (b) setBigRoom(b.dataset.m === 'big');
+});
 if (window.Denoise) window.Denoise.onChange(() => syncDenoiseUI());
 if ($('qualitySeg')) $('qualitySeg').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-q]');
