@@ -40,10 +40,10 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
 
 // 这几个地址是可选的加速通道，留空就纯走同源
 const CDN_ASSETS = {
-  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/uUb8svUAmI',
-  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/tKGgOl9MlH',
+  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/1oZ2BKliOd',
+  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/Pwo8IznKuY',
   // 大房间客户端也要能走 CDN，否则桌面版/单文件版连不上 /sfu
-  'sfu-client.js': process.env.CDN_SFU || 'https://aka.doubaocdn.com/s/1SaWNRHRSz',
+  'sfu-client.js': process.env.CDN_SFU || 'https://aka.doubaocdn.com/s/zYxgYIEndK',
   'qrcode.js': process.env.CDN_QR || 'https://aka.doubaocdn.com/s/DJpv2NryOA',
   // 会议工具模块也走 CDN：它和 app.js 必须同版本，
   // 放同一批上传、同时换短链，新旧就不会错配
@@ -118,14 +118,16 @@ function sendMaybeGz(req, res, base, buf, ext) {
 // ---------- TURN 短期凭证（coturn use-auth-secret 模式） ----------
 function turnIceServers() {
   if (!process.env.TURN_URL || !process.env.TURN_SECRET) return [];
-  const expiry = Math.floor(Date.now() / 1000) + 3600; // 1 小时有效
+  // 45 分钟一轮：比 coturn 默认的 1 小时短，留出换链提前量。
+  // 客户端在到期前 5 分钟会来换新凭证，换完不用重连，只 setConfiguration 补一条新链。
+  const expiry = Math.floor(Date.now() / 1000) + 2700;
   const username = String(expiry);
   const credential = crypto.createHmac('sha1', process.env.TURN_SECRET).update(username).digest('base64');
   const scheme = process.env.TURN_TLS === '1' ? 'turns' : 'turn';
   const host = process.env.TURN_URL.replace(/^(turn|turns):/, '');
   return [
-    { urls: `${scheme}:${host}?transport=udp`, username, credential },
-    { urls: `${scheme}:${host}?transport=tcp`, username, credential },
+    { urls: `${scheme}:${host}?transport=udp`, username, credential, expiresAt: expiry * 1000 },
+    { urls: `${scheme}:${host}?transport=tcp`, username, credential, expiresAt: expiry * 1000 },
   ];
 }
 
@@ -194,6 +196,8 @@ function roomOf(name) {
       hands: [],
       // 分组讨论室：{ at, endsAt, groups: [{ gid, ids: [] }] }，null 表示未分组
       breakouts: null,
+      // 信令池：自愿把本机当作信令/消息中转落点的成员，{ id -> { at, serves } }
+      pool: new Map(),
       touched: Date.now(),
     };
     rooms.set(name, r);
@@ -307,6 +311,8 @@ function admitMember(r, ws, name, pubKey) {
       send(p.ws, { type: 'peer-joined', id: ws.id, name, pubKey: ws.pubKey, role: me.role });
     }
   });
+  // 迟到的人要能立刻看到信令池名单
+  pushPoolState(r);
   // 迟到的人要能立刻看到「谁在排队发言」「现在是不是在分组」
   send(ws, { type: 'hand-state', hands: r.hands.map((h) => ({ id: h.id, name: h.name, at: h.at })) });
   if (r.breakouts && !r.breakouts.ended) {
@@ -349,6 +355,18 @@ function relayToRoom(r, fromWs, msg) {
   });
 }
 
+// 信令池状态：谁愿意提供中转，服务了多久。只发名单与时长，不发任何地址。
+function pushPoolState(r) {
+  const nodes = [];
+  r.pool.forEach((v, id) => {
+    const m = r.members.get(id);
+    if (!m) return;
+    nodes.push({ id, name: m.name, role: m.role, since: v.at, serves: v.serves || 0 });
+  });
+  nodes.sort((a, b) => a.since - b.since);
+  broadcast(r, { type: 'pool-state', nodes, total: r.members.size });
+}
+
 function broadcast(r, msg, exceptId) {
   r.members.forEach((m, id) => {
     if (id !== exceptId) send(m.ws, msg);
@@ -389,6 +407,26 @@ wss.on('connection', (ws) => {
     }
 
     switch (msg.type) {
+      // 信令池：成员自愿挂牌，供别人当作接入/中转折点。服务端只记名单，不代理流量。
+      case 'pool': {
+        const r = ws.room ? rooms.get(ws.room) : null;
+        if (!r || !r.members.has(ws.id)) return;
+        if (msg.on) {
+          if (!r.pool.has(ws.id)) r.pool.set(ws.id, { at: Date.now(), serves: 0 });
+        } else {
+          r.pool.delete(ws.id);
+        }
+        r.touched = Date.now();
+        pushPoolState(r);
+        return;
+      }
+      // 换链：会中凭证到期前换一批新的，不用断线重连
+      case 'ice-refresh': {
+        const rr = ws.room ? rooms.get(ws.room) : null;
+        if (!rr || !rr.members.has(ws.id)) return;
+        send(ws, { type: 'ice', iceServers: iceServers() });
+        return;
+      }
       // 大房间模式下的消息中继：服务端只转发，不存不记
       case 'relay': {
         const rr = ws.room ? rooms.get(ws.room) : null;
@@ -736,6 +774,7 @@ function leaveRoom(ws) {
   if (!me) { ws.room = null; return; }
   r.members.delete(ws.id);
   r.hands = r.hands.filter((h) => h.id !== ws.id);
+  if (r.pool.delete(ws.id)) pushPoolState(r);
   if (r.breakouts) {
     r.breakouts.groups.forEach((g) => { g.ids = g.ids.filter((x) => x !== ws.id); });
     // 房间空了，分组状态跟着散掉；否则下次开会还挂着上次的分组

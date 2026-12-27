@@ -1,4 +1,4 @@
-/* SecureSpace v1.0.3
+/* SecureSpace v1.0.4
  * 多人 Mesh · E2EE 群聊 · 分片文件 · 多人会议 · 屏幕共享 · 传输加密开关
  */
 'use strict';
@@ -218,6 +218,9 @@ async function connectSignal() {
     try { msg = JSON.parse(ev.data); } catch { return; }
     switch (msg.type) {
       // 大房间模式下服务端转发的消息（聊天、工具事件）。这条路径不加密，服务端可见。
+      case 'pool-state':
+        applyPoolState(msg);
+        break;
       case 'relay': {
         let payload = null;
         try { payload = JSON.parse(msg.payload); } catch { break; }
@@ -225,6 +228,21 @@ async function connectSignal() {
         handleRelay(msg.from, payload);
         break;
       }
+      case 'ice':
+        // 换链：新凭证直接进配置，已建立的 pc 不必重连，只是后续候选多一条新链路
+        if (Array.isArray(msg.iceServers) && msg.iceServers.length) {
+          iceServers = msg.iceServers;
+          for (const p of peers.values()) {
+            if (p.pc && p.pc.setConfiguration) {
+              try { p.pc.setConfiguration({ iceServers }); } catch (e) {}
+            }
+          }
+          if (window.SfuClient && window.SfuClient.setIce && window.SfuClient.isOn()) {
+            try { window.SfuClient.setIce(iceServers); } catch (e) {}
+          }
+          scheduleIceRefresh(iceServers);
+        }
+        break;
       case 'peers':
         selfId = msg.selfId;
         if (Array.isArray(msg.iceServers) && msg.iceServers.length) iceServers = msg.iceServers;
@@ -237,12 +255,15 @@ async function connectSignal() {
         waitingList = [];
         refreshHostUI();
         refreshPeerList(); updateConn(); renderFingerprints();
+        scheduleHistorySync();
         break;
       case 'peer-joined':
         roleMap.set(msg.id, msg.role || 'member');
         await addPeer(msg.id, msg.name, msg.pubKey, false);
         refreshHostUI();
         refreshPeerList(); updateConn(); renderFingerprints();
+        // 双向补齐：新人可能有更早的记录，老人也可能缺新人来之前那段
+        scheduleHistorySync();
         break;
       case 'signal':
         await onSignal(msg.from, msg.data);
@@ -1029,6 +1050,29 @@ function handleMessage(id, msg) {
     case 'meet-chat':
       renderMeetChat(msg.from, msg.text, false);
       break;
+    case 'hist-req': {
+      const items = readHist()
+        .filter((e) => e.t === 'chat' && !e.rc && e.text)
+        .slice(-30)
+        .map((e) => ({ t: 'chat', n: e.n, text: e.text, ts: e.ts, mid: e.mid, reply: e.reply || null }));
+      if (items.length) secureSend(id, { kind: 'hist-data', items });
+      break;
+    }
+    case 'hist-data': {
+      const n = mergeHistory(msg.items);
+      if (n) toast('已补齐 ' + n + ' 条历史消息');
+      break;
+    }
+    case 'via-relay': {
+      // 有人让我当中转：解析后转给目标，转成功就记账
+      let inner = null;
+      try { inner = JSON.parse(msg.payload); } catch { break; }
+      if (!inner || !inner.to) break;
+      secureSend(inner.to, inner.body).then((r) => {
+        if (r === true) { poolServes++; renderPool(); }
+      }).catch(() => {});
+      break;
+    }
     case 'recall': {
       const el = document.querySelector('.msg[data-mid="' + CSS.escape(String(msg.mid || '')) + '"]');
       markRecalled(el);
@@ -1327,6 +1371,19 @@ function handleRelay(fromId, obj) {
     case 'meet-chat':
       renderMeetChat(obj.from, obj.text, false);
       break;
+    case 'hist-req': {
+      const items = readHist()
+        .filter((e) => e.t === 'chat' && !e.rc && e.text)
+        .slice(-30)
+        .map((e) => ({ t: 'chat', n: e.n, text: e.text, ts: e.ts, mid: e.mid, reply: e.reply || null }));
+      if (items.length) relaySend({ kind: 'hist-data', items });
+      break;
+    }
+    case 'hist-data': {
+      const n = mergeHistory(obj.items);
+      if (n) toast('已补齐 ' + n + ' 条历史消息');
+      break;
+    }
     case 'recall': {
       const el = document.querySelector('.msg[data-mid="' + CSS.escape(String(obj.mid || '')) + '"]');
       markRecalled(el);
@@ -1375,7 +1432,21 @@ function syncReplyBar() {
 
 function broadcastToRoom(obj) {
   if (bigRoomOn()) { relaySend(obj); return; }
-  for (const id of peers.keys()) secureSend(id, obj);
+  for (const id of peers.keys()) {
+    secureSend(id, obj).then((r) => {
+      // false = 这条根本发不出去（对方不在线或通道已断），交给挂牌节点代转
+      if (r === false) relayThroughNode(id, obj);
+    }).catch(() => relayThroughNode(id, obj));
+  }
+}
+
+// 经挂牌节点转发一条消息。节点收到后自己 secureSend 给目标，成功后记一次服务数。
+async function relayThroughNode(targetId, obj) {
+  const node = pickRelayNode(targetId);
+  if (!node) return false;
+  const ok = await sendViaNode(node, { to: targetId, body: obj });
+  if (ok) renderPool();
+  return ok;
 }
 
 function recallMessage(mid) {
@@ -1424,6 +1495,139 @@ function readHist() {
 }
 function writeHist(arr) {
   try { localStorage.setItem(histKey(), JSON.stringify(arr)); } catch {}
+}
+
+
+
+// ---------- 历史消息同步 ----------
+// 服务器不存聊天记录（它从来只转发），所以新进来的人靠自己人补齐最近一段。
+// 只补最近 30 条文本，文件卡不补（文件内容本来就没留），撤回的不补。
+function mergeHistory(items) {
+  if (!Array.isArray(items) || !items.length) return 0;
+  const arr = readHist();
+  const have = new Set(arr.map((e) => e.mid).filter(Boolean));
+  let added = 0;
+  for (const it of items) {
+    if (!it || it.t !== 'chat' || !it.text || it.rc) continue;
+    if (it.mid && have.has(it.mid)) continue;
+    const mid = it.mid || ('h' + Math.random().toString(36).slice(2, 9));
+    if (have.has(mid)) continue;
+    have.add(mid);
+    arr.push({
+      t: 'chat', n: String(it.n || '成员').slice(0, 32), text: String(it.text).slice(0, 4000),
+      ts: +it.ts || Date.now(), mine: false, mid,
+      ...(it.reply ? { reply: it.reply } : {}),
+    });
+    added++;
+  }
+  if (!added) return 0;
+  arr.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  while (arr.length > HIST_LIMIT) arr.shift();
+  writeHist(arr);
+  loadHistory();
+  return added;
+}
+
+function requestHistory() {
+  const arr = readHist().filter((e) => e.mid).slice(-10).map((e) => e.mid);
+  const payload = { kind: 'hist-req', have: arr };
+  if (bigRoomOn()) { relaySend(payload); return; }
+  for (const id of peers.keys()) secureSend(id, payload);
+}
+
+// 进房后等数据通道铺好，再向同房间的人要最近一段历史
+function scheduleHistorySync() {
+  clearTimeout(window.__histT);
+  window.__histT = setTimeout(() => {
+    if (!room) return;
+    if (bigRoomOn() || peers.size > 0) requestHistory();
+  }, 2200);
+}
+
+// ---------- TURN 转链（45 分钟一轮） ----------
+let iceTimer = null;
+function scheduleIceRefresh(list) {
+  clearTimeout(iceTimer);
+  // 找最近的到期时间，提前 5 分钟来换，换完继续排下一轮
+  let at = 0;
+  for (const s2 of list || []) if (s2 && s2.expiresAt) at = at ? Math.min(at, s2.expiresAt) : s2.expiresAt;
+  if (!at) return; // 只有 STUN 时不用换
+  const wait = Math.max(60000, at - Date.now() - 5 * 60 * 1000);
+  iceTimer = setTimeout(() => {
+    if (ws && ws.readyState === 1) {
+      try { ws.send(JSON.stringify({ type: 'ice-refresh' })); } catch (e) {}
+    }
+  }, wait);
+}
+
+// ---------- 信令池 ----------
+let poolNodes = [];      // 服务端下发的挂牌节点
+let myPoolOn = false;    // 我是否挂牌
+let poolServes = 0;      // 经我转发的条数（本机统计）
+let poolTotal = 0;       // 房间人数（服务端给的）
+
+function openPool(force) {
+  const m = $('poolModal');
+  const mask = $('poolMask');
+  if (!m || !mask) return;
+  const open = typeof force === 'boolean' ? force : !m.classList.contains('show');
+  m.classList.toggle('show', open);
+  mask.classList.toggle('show', open);
+  if (open) renderPool();
+}
+function renderPool() {
+  const list = $('poolList');
+  const stat = $('poolStat');
+  const sw = $('poolSwitch');
+  if (sw) sw.classList.toggle('on', myPoolOn);
+  if (stat) {
+    stat.textContent = poolNodes.length
+      ? poolNodes.length + ' 个中转落点 · 房间共 ' + Math.max(poolTotal, poolNodes.length) + ' 人'
+      : '当前没人提供中转 · 房间共 ' + poolTotal + ' 人';
+  }
+  if (!list) return;
+  list.innerHTML = '';
+  if (!poolNodes.length) {
+    list.innerHTML = '<div class="pool-empty">还没人挂牌。<br>打开上面的开关，你就成了本房间第一个中转落点。</div>';
+    return;
+  }
+  for (const n of poolNodes) {
+    const self = n.id === selfId;
+    const row = document.createElement('div');
+    row.className = 'pool-row' + (self ? ' self' : '');
+    row.innerHTML = '<span class="pool-dot"></span><span class="pool-nm"></span>'
+      + '<span class="pool-tag"></span><span class="pool-meta"></span>';
+    row.querySelector('.pool-nm').textContent = n.name + (self ? '（我）' : '');
+    row.querySelector('.pool-tag').textContent = n.role === 'owner' ? '房主' : '成员';
+    const mins = Math.max(1, Math.round((Date.now() - n.since) / 60000));
+    row.querySelector('.pool-meta').textContent = self && poolServes
+      ? mins + ' 分 · 已转 ' + poolServes
+      : mins + ' 分';
+    list.appendChild(row);
+  }
+}
+function applyPoolState(msg) {
+  poolNodes = Array.isArray(msg.nodes) ? msg.nodes : [];
+  if (typeof msg.total === 'number') poolTotal = msg.total;
+  const mine = poolNodes.find((n) => n.id === selfId);
+  myPoolOn = !!mine;
+  renderPool();
+}
+function setPool(on) {
+  if (!ws || ws.readyState !== 1) { toast('信令还没连上'); return; }
+  myPoolOn = !!on;
+  try { ws.send(JSON.stringify({ type: 'pool', on: !!on })); } catch (e) {}
+  renderPool();
+  toast(on ? '已挂牌，别人可以经你转发' : '已撤下，不再提供中转');
+}
+
+// 经挂牌节点转发：直连没通时才用，减少“必须绕服务器”的情况
+function pickRelayNode(excludeId) {
+  return poolNodes.find((n) => n.id !== selfId && n.id !== excludeId) || null;
+}
+async function sendViaNode(node, obj) {
+  if (!node) return false;
+  return !!(await secureSend(node.id, { kind: 'via-relay', payload: JSON.stringify(obj) }));
 }
 
 function markRead(mid, peerId) {
@@ -3445,6 +3649,10 @@ $('clearCacheBtn').onclick = () => {
 // ---------- 事件绑定 ----------
 $('retryBtn').onclick = () => { retryCount = 0; connectSignal(); };
 $('sendBtn').onclick = sendMessage;
+if ($('poolBtn')) $('poolBtn').onclick = () => openPool();
+if ($('poolClose')) $('poolClose').onclick = () => openPool(false);
+if ($('poolMask')) $('poolMask').onclick = () => openPool(false);
+if ($('poolSwitch')) $('poolSwitch').onclick = () => setPool(!myPoolOn);
 if ($('replyClose')) $('replyClose').onclick = clearReply;
 if ($('pinClose')) $('pinClose').onclick = () => { if (pinnedMid) togglePin(pinnedMid); };
 // Esc 先撤回复，再撤置顶

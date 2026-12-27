@@ -382,6 +382,9 @@
           </button>
           <button class="ctrl" id="fullBtn" title="全屏会议"><svg class="ic" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 00-2 2v3M16 3h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3M16 21h3a2 2 0 002-2v-3"/></svg></button>
 
+          <button class="ctrl" id="poolBtn" title="信令池">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.3"/><circle cx="5" cy="18.5" r="2.3"/><circle cx="19" cy="18.5" r="2.3"/><path d="M12 7.3v4.2M10.2 12.8l-3.6 3.9M13.8 12.8l3.6 3.9"/></svg>
+          </button>
           <button class="ctrl hangup" id="hangupBtn" title="挂断"><svg class="ic" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.13.96.36 1.9.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0122 16.92z"/></svg></button>
           <div class="meeting-timer" id="meetingTimer">00:00</div>
         </div>
@@ -471,6 +474,30 @@
       </div>
     </div>
   </aside>
+</div>
+
+<div class="modal-mask" id="poolMask"></div>
+<div class="modal" id="poolModal">
+  <div class="modal-head">
+    <div class="modal-title">信令池</div>
+    <button class="icon-btn" id="poolClose" title="关闭">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="modal-body">
+    <div class="pool-self">
+      <div class="pool-self-txt">
+        <div class="pool-self-t">我也提供中转</div>
+        <div class="pool-self-h">挂了牌就代表允许别人经你转发。你下线后自动撤下。</div>
+      </div>
+      <button class="switch" id="poolSwitch" aria-label="提供中转开关"><span class="knob"></span></button>
+    </div>
+    <div class="pool-stat" id="poolStat">正在读取房间状态…</div>
+    <div class="pool-list" id="poolList"></div>
+    <div class="pool-foot">
+      挂牌只登记“谁愿意当落点”，不广播任何 IP 或端口。名单全房可见；你有消息发不出去时，会自动借落点转一手中转，转成功给对方加一次计数。
+    </div>
+  </div>
 </div>
 
 <!-- 会议管理 -->

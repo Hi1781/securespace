@@ -245,6 +245,11 @@
     onTrack(fn) { handlers.track = fn; },
     onLeave(fn) { handlers.leave = fn; },
     onState(fn) { handlers.state = fn; },
+    // 换链时同步一批新凭证，不重连
+    setIce(list) {
+      if (!pc || !Array.isArray(list) || !list.length) return;
+      try { pc.setConfiguration({ iceServers: list }); } catch (e) {}
+    },
     // 自检用：看每条下行轨道到底收了多少字节
     stats: async () => {
       if (!pc) return null;
