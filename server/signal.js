@@ -31,6 +31,9 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
 };
 
 // ---------- 静态托管 ----------
@@ -40,8 +43,8 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
 
 // 这几个地址是可选的加速通道，留空就纯走同源
 const CDN_ASSETS = {
-  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/0MVhq8ECQf',
-  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/lU6ixBqOtV',
+  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/FzXEWDrmbv',
+  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/kv5IJO7Q0N',
   // 大房间客户端也要能走 CDN，否则桌面版/单文件版连不上 /sfu
   'sfu-client.js': process.env.CDN_SFU || 'https://aka.doubaocdn.com/s/JGBWcglzdU',
   'qrcode.js': process.env.CDN_QR || 'https://aka.doubaocdn.com/s/DJpv2NryOA',

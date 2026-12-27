@@ -1,4 +1,4 @@
-/* SecureSpace v1.0.7
+/* SecureSpace v1.0.8
  * 多人 Mesh · E2EE 群聊 · 分片文件 · 多人会议 · 屏幕共享 · 传输加密开关
  */
 'use strict';
@@ -225,6 +225,7 @@ async function connectSignal() {
     switch (msg.type) {
       // 大房间模式下服务端转发的消息（聊天、工具事件）。这条路径不加密，服务端可见。
       case 'pong':
+        lastPongAt = Date.now();
         if (msg.t) {
           myRtt = Math.max(1, Date.now() - msg.t);
           if (myPoolOn) setTimeout(() => { try { setPool(true, true); } catch (e) {} }, 80);
@@ -332,6 +333,7 @@ async function connectSignal() {
         break;
       case 'speak-request':
         toast('「' + (msg.name || '成员') + '」申请发言');
+        if (window.SSPWA) SSPWA.notify('有人申请发言', '「' + (msg.name || '成员') + '」举手了');
         if ($('hostPanel') && $('hostPanel').classList.contains('show')) renderHostPanel();
         break;
       case 'rooms':
@@ -415,6 +417,7 @@ async function connectSignal() {
         provApplies.push({ id: msg.id, room: msg.room, name: msg.name, at: msg.at });
         renderProviderBox();
         toast('「' + msg.name + '」申请创建房间 ' + msg.room);
+        if (window.SSPWA) SSPWA.notify('有人申请创建房间', '「' + msg.name + '」想在你这里开 ' + msg.room);
         break;
       case 'apply-out':
         provApplies = provApplies.filter((a) => a.id !== msg.id);
@@ -2113,7 +2116,33 @@ document.addEventListener('visibilitychange', () => {
   for (const [mid, peerId] of [...pendingRead.entries()]) {
     markRead(mid, peerId);
   }
+  wakeSignal();
 });
+
+// 手机锁屏、切走再回来，WebSocket 常常停在「已关闭但没触发 onclose」的中间态。
+// 这里主动体检一次：连接没了就重连；连着但 ping 不回也重连。
+let wakeGuard = 0;
+function wakeSignal() {
+  if (!room) return;
+  if (!ws || ws.readyState > 1) {
+    setConn('回到前台，正在重连…');
+    retryCount = 0;
+    connectSignal();
+    return;
+  }
+  if (ws.readyState !== 1) return;
+  const stamp = Date.now();
+  try { ws.send(JSON.stringify({ type: 'ping', t: stamp })); } catch {}
+  const guard = ++wakeGuard;
+  setTimeout(() => {
+    if (guard !== wakeGuard) return;
+    if (lastPongAt && Date.now() - lastPongAt < 3000) return;   // 刚刚回过 pong，链路是活的
+    if (!room) return;
+    setConn('连接无响应，正在重连…');
+    retryCount = 0;
+    connectSignal();
+  }, 5200);
+}
 
 // ---------- 离线发件箱 ----------
 function outboxKey() { return 'ss_outbox_' + room; }
@@ -2235,6 +2264,8 @@ async function startMeeting() {
   localStream = stream;
   cameraTrack = stream.getVideoTracks()[0] || null;
   inMeeting = true;
+  // 装在主屏幕里跑的时候，开会别看半截屏幕自己黑了
+  if (window.SSPWA) { try { SSPWA.keepAwake(true); } catch (e) {} }
   micOn = stream.getAudioTracks().length > 0 && prefs.autoMic;
   camOn = !!cameraTrack && prefs.autoCam;
   if (stream.getAudioTracks().length && !prefs.autoMic) stream.getAudioTracks().forEach((t) => { t.enabled = false; });
@@ -2568,6 +2599,7 @@ function hangup() {
   if (beautyOn || beautyTrack || beautyRaf) beautyStop();
   if (localStream) localStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
   localStream = null; cameraTrack = null; inMeeting = false;
+  if (window.SSPWA) { try { SSPWA.keepAwake(false); } catch (e) {} }
   handRaised = false;
   peers.forEach((p) => {
     ['audio', 'video'].forEach((k) => { const s = senderOf(p.pc, k); if (s) s.replaceTrack(null); });
@@ -2713,8 +2745,12 @@ function updateCtrlBtns() {
 }
 
 // ---------- 设备管理 ----------
+let lastPongAt = 0;
+
 function qualityAsk(h) {
-  const height = +(h || prefs.quality || 480);
+  let height = +(h || prefs.quality || 480);
+  // iOS 的 WebView 内存给得紧，720p 编码 + 多路解码很容易被系统直接杀掉
+  if (window.SSPWA && SSPWA.isIOS) height = Math.min(height, 480);
   return {
     width: { ideal: Math.round((height * 4) / 3) },
     height: { ideal: height },

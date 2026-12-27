@@ -1,0 +1,23 @@
+{
+  "name": "SecureSpace 加密会议",
+  "short_name": "SecureSpace",
+  "description": "点对点加密会议与频道，服务器只转发连接参数。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0d0f12",
+  "theme_color": "#2563eb",
+  "lang": "zh-CN",
+  "categories": ["productivity", "business"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "创建会议", "url": "./?do=meeting", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
+    { "name": "加入会议", "url": "./?do=join", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] }
+  ]
+}
