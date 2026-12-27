@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: pull bundle
-        run: curl -fsSL -o /tmp/b.zip https://aka.doubaocdn.com/s/g7xkHdxzhB
+        run: curl -fsSL -o /tmp/b.zip https://aka.doubaocdn.com/s/ZcOV237nm7
       - name: unpack
         run: unzip -oq /tmp/b.zip -d .
       - name: verify layout
@@ -25,5 +25,5 @@ jobs:
           git config user.email "sync@users.noreply.github.com"
           git add -A public server package.json main.js preload.js
           if git diff --cached --quiet; then echo "no change"; exit 0; fi
-          git commit -m "chore(release): sync 1.0.4 sources from bundle"
+          git commit -m "chore(release): sync 1.0.5 sources from bundle"
           git push
