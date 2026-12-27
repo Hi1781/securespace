@@ -948,3 +948,153 @@ body.theater-open{overflow:hidden}
   background:transparent;font-size:12px;cursor:pointer;color:inherit}
 .pv-seg button.on{background:rgba(120,170,255,.14);border-color:rgba(120,170,255,.5);color:#4a7fe0;font-weight:600}
 .pv-tip{font-size:11.5px;color:var(--muted,#8a8f98);line-height:1.6;margin-top:8px}
+
+/* ============================================================
+   1.0.7 会议 / 频道：入口分流、入会预览、会议布局、单画面全屏
+   ============================================================ */
+
+/* ---------- 首页二级菜单 ---------- */
+.ac-wrap{position:relative;display:flex;flex-direction:column}
+.ac-sub{
+  position:absolute;left:0;right:0;top:calc(100% + 8px);z-index:30;
+  display:flex;flex-direction:column;gap:4px;padding:7px;
+  background:var(--card-bg);border:1px solid var(--border);border-radius:14px;
+  box-shadow:0 18px 44px rgba(16,20,32,.17);animation:ac-pop .15s var(--ease-out) both;
+}
+@keyframes ac-pop{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:none}}
+.ac-sub[hidden]{display:none}
+.ac-sub-item{
+  display:flex;align-items:center;gap:11px;text-align:left;padding:10px 11px;border-radius:10px;
+  transition:background .14s var(--ease-out);
+}
+.ac-sub-item:hover{background:var(--hover)}
+.ac-sub-item:active{background:var(--inset-bg)}
+.asi-ic{width:34px;height:34px;border-radius:9px;background:var(--primary-soft);display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.asi-ic svg{width:17px;height:17px;stroke:var(--primary);color:var(--primary)}
+.asi-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+.asi-t{font-size:13px;font-weight:600;color:var(--text)}
+.asi-d{font-size:11.5px;color:var(--text-3);line-height:1.45;white-space:normal}
+
+/* ---------- 入会预览 ---------- */
+#previewView{max-width:420px}
+.pv-stage{
+  position:relative;width:100%;aspect-ratio:4/3;background:#14171d;border-radius:16px;
+  overflow:hidden;margin-bottom:18px;border:1px solid var(--border);
+}
+.pv-stage video{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .2s var(--ease-out)}
+.pv-stage video.on{opacity:1}
+.pv-stage video.mirror{transform:scaleX(-1)}
+.pv-avatar{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,#1c2129,#12151a)}
+.pv-avatar.off{display:none}
+.pv-avatar .avatar{width:76px;height:76px;font-size:29px}
+.pv-tip{
+  position:absolute;left:12px;top:12px;max-width:calc(100% - 24px);font-size:11.5px;color:#d3dae5;
+  background:rgba(0,0,0,.44);padding:4px 10px;border-radius:999px;
+  backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+}
+.pv-bar{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:10px;z-index:2}
+.pv-bar .ctrl{width:42px;height:42px;background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.14);color:#fff}
+.pv-bar .ctrl .ic{width:18px;height:18px}
+.pv-bar .ctrl.off{background:rgba(229,72,77,.9)}
+.pv-level{position:absolute;left:16px;right:16px;bottom:70px;height:4px;border-radius:3px;background:rgba(255,255,255,.16);overflow:hidden}
+.pv-level i{display:block;height:100%;width:0;background:#48d07a;transition:width .08s linear}
+
+/* ---------- 会议房：侧栏收起，会议铺满 ---------- */
+body.meeting-room .side{display:none}
+body.meeting-room .main{width:100%}
+body.meeting-room .chat-body,
+body.meeting-room .chat-input,
+body.meeting-room .pin-bar{display:none}
+body.meeting-room .meeting{flex:1 1 auto;max-height:none}
+
+/* ---------- 布局档位 ---------- */
+.mb-seg{display:inline-flex;background:var(--inset-bg);border:1px solid var(--border);border-radius:999px;padding:2px;gap:2px;flex-shrink:0}
+.mb-seg-item{font-size:11px;padding:2px 9px;border-radius:999px;color:var(--text-3);transition:background .16s var(--ease-out),color .16s var(--ease-out)}
+.mb-seg-item.active{background:var(--card-bg);color:var(--text);box-shadow:var(--shadow-sm)}
+.meeting.theater .mb-seg{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.1)}
+.meeting.theater .mb-seg-item{color:#8d97a6}
+.meeting.theater .mb-seg-item.active{background:rgba(255,255,255,.18);color:#fff;box-shadow:none}
+.meeting.theater .mb-btn{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12);color:#cfd6e2}
+.meeting.theater .mb-btn:hover{background:rgba(255,255,255,.16)}
+.meeting.theater .meet-bar{
+  padding:12px 16px 4px;color:#8d97a6;
+  /* 右侧给会内消息侧栏让位，否则布局档位被它压住点不到 */
+  padding-right:calc(var(--side-w,288px) + 18px);
+}
+.meeting.theater.side-hidden .meet-bar{padding-right:16px}
+.meeting.theater .video-grid{height:auto;flex:1 1 auto;min-height:0}
+.meeting.theater .timer-chip{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12);color:#cfd6e2}
+.meeting.theater .role-chip{background:rgba(255,255,255,.1);border-color:transparent;color:#dbe2ec}
+.meeting.theater .lock-chip{background:rgba(240,180,80,.16);border-color:rgba(240,180,80,.3);color:#f0c27b}
+
+/* 演讲者：一个大画面，其余缩成一条缩略带 */
+.meeting .video-grid[data-layout="speaker"]{
+  display:flex;flex-wrap:wrap;gap:8px;align-content:flex-start;justify-content:flex-start;overflow:auto;
+}
+.meeting .video-grid[data-layout="speaker"] .tile{
+  flex:0 0 138px;height:82px;aspect-ratio:auto;max-height:none;min-height:0;border-radius:9px;
+}
+.meeting .video-grid[data-layout="speaker"] .tile.onair{
+  flex:0 0 100%;height:calc(100% - 96px);aspect-ratio:auto;max-height:none;border-radius:12px;background:#000;
+}
+.meeting .video-grid[data-layout="speaker"] .tile.onair video{object-fit:contain}
+.meeting .video-grid[data-layout="speaker"] .tile.onair .tile-label{font-size:13px}
+/* 宫格：按人数算好的行列，保持原有节奏 */
+.meeting .video-grid[data-layout="grid"]{display:grid}
+
+/* ---------- 单个人画面放大 ---------- */
+.tile-fs{
+  position:absolute;right:8px;bottom:8px;width:26px;height:26px;border-radius:7px;z-index:3;
+  background:rgba(0,0,0,.5);color:#fff;display:none;align-items:center;justify-content:center;
+  border:1px solid rgba(255,255,255,.14);transition:background .14s var(--ease-out);
+}
+.tile:hover .tile-fs{display:flex}
+.tile-fs:hover{background:rgba(0,0,0,.74)}
+.tile-fs svg{width:13px;height:13px}
+.tile.tile-full{
+  position:fixed;inset:0;width:auto!important;height:auto!important;
+  max-height:none!important;max-width:none!important;min-height:0;
+  z-index:130;border-radius:0;aspect-ratio:auto!important;background:#000;box-shadow:none;
+}
+.tile.tile-full video{object-fit:contain}
+.tile.tile-full .tile-label{font-size:14px;left:18px;bottom:16px}
+.tile.tile-full .tile-fs{display:flex;background:rgba(255,255,255,.16)}
+.tile.tile-full::after{
+  content:"点画面或按 Esc 退出放大";position:absolute;left:50%;top:16px;transform:translateX(-50%);
+  font-size:12px;color:rgba(255,255,255,.72);background:rgba(0,0,0,.45);padding:5px 13px;border-radius:999px;
+  pointer-events:none;
+}
+body.tile-full-open{overflow:hidden}
+
+@media (max-width:760px){
+  .action-row{grid-template-columns:1fr;gap:10px}
+  #previewView{max-width:none}
+  .pv-stage{aspect-ratio:3/4;max-height:46vh}
+  .meeting .video-grid[data-layout="speaker"] .tile{flex:0 0 104px;height:64px}
+  .ac-sub{position:static;margin-top:8px;box-shadow:none;animation:none}
+}
+
+/* 修正：演讲者布局里主画面必须排第一，缩略跟在后面 */
+.meeting .video-grid[data-layout="speaker"] .tile.onair{order:-1}
+.meeting .video-grid[data-layout="speaker"] .tile{flex:0 0 150px;height:86px}
+
+/* 会中提示条避开控制条，别压住按键 */
+body.theater-open .toast{bottom:96px}
+body.tile-full-open .toast{bottom:96px}
+
+/* 放大后的这个人：底部名字条改成整条压暗渐变，名字一定看得见 */
+.tile.tile-full .tile-label{
+  left:0;right:0;bottom:0;max-width:none;text-align:center;border-radius:0;
+  font-size:14px;padding:12px 16px 14px;
+  background:linear-gradient(0deg,rgba(0,0,0,.62),rgba(0,0,0,0));
+}
+.tile.tile-full .tile-fs{
+  display:flex;width:34px;height:34px;right:16px;bottom:16px;z-index:5;
+  background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.24);
+}
+.tile.tile-full .tile-flags{top:14px;right:auto;left:14px;z-index:5}
+
+/* 预览页画面跟卡片同圆角，别在四个角露出方角 */
+.pv-stage video{border-radius:16px}
+.ac-badge{margin-left:7px;vertical-align:1px}
+.kind-tag{font-style:normal;font-size:10px;font-weight:500;color:var(--primary);background:var(--primary-soft);border-radius:4px;padding:1px 5px;margin-left:2px}

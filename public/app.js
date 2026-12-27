@@ -1,4 +1,4 @@
-/* SecureSpace v1.0.6
+/* SecureSpace v1.0.7
  * 多人 Mesh · E2EE 群聊 · 分片文件 · 多人会议 · 屏幕共享 · 传输加密开关
  */
 'use strict';
@@ -71,6 +71,8 @@ const prefs = {
 let roomKey = '';        // 由密码派生，不保存明文
 let forcedNode = '';     // 桌面版发起会议时，本机信令地址优先
 let joinMode = false;    // 本次是「加入」而非「发起」，决定查不到地址时报错还是回落
+let roomKind = 'channel';   // 当前房间类型：meeting 一进去就开会，channel 先进聊天
+let pendingKind = 'channel';// 表单里准备建/进的房间类型，进房时带上去
 let firstConnected = false;
 let startEntryMode = 'auto';   // auto：后台建入口 | manual：用已有信令
 let joinEntryMode = 'room';    // room：查地址簿 | direct：用对方给的信令
@@ -210,7 +212,7 @@ async function connectSignal() {
     firstConnected = true;
     forcedExit = false;   // 新的一次连接，重新开始听角色变化
     setConn(publicWs ? '已连接信令 · 入口可复制' : '已连接信令，等待成员');
-    ws.send(JSON.stringify({ type: 'join', room, name: myName, pubKey: myPubB64, roomKey }));
+    ws.send(JSON.stringify({ type: 'join', room, name: myName, pubKey: myPubB64, roomKey, kind: roomKind }));
     rememberRoom(room);
     startPingLoop();
     // 认领贡献者：本机同源能自动拿到码，远程用户得手填一次
@@ -270,6 +272,8 @@ async function connectSignal() {
         loadProviderCode();
         // 客户端默认就把自己的信令贡献进信令池（可关，选择记在本地）
         if (prefs.poolOn !== false) setTimeout(() => { if (!myPoolOn) setPool(true, true); }, 600);
+        // 只有真进了房（拿到 peers）才切成会议形态：没进去就别替人家开会
+        markJoined();
         break;
       case 'peer-joined':
         roleMap.set(msg.id, msg.role || 'member');
@@ -1673,10 +1677,10 @@ function writeMyRooms(arr) {
   try { localStorage.setItem('ss_my_rooms', JSON.stringify(myRooms)); } catch {}
   renderMyRooms();
 }
-function rememberRoom(code) {
+function rememberRoom(code, kind) {
   if (!code) return;
   const arr = readMyRooms().filter((x) => x.room !== code);
-  arr.unshift({ room: code, at: Date.now() });
+  arr.unshift({ room: code, at: Date.now(), kind: kind || roomKind || 'channel' });
   writeMyRooms(arr);
 }
 function forgetRoom(code) {
@@ -1705,7 +1709,8 @@ function renderMyRooms() {
     const row = document.createElement('div');
     row.className = 'room-item' + (r.room === room ? ' active' : '');
     const live = r.room === room;
-    row.innerHTML = '<div class="r-name">' + escapeHtml(r.room) + '</div><div class="r-count">' +
+    row.innerHTML = '<div class="r-name">' + escapeHtml(r.room) +
+      (r.kind === 'meeting' ? ' <em class="kind-tag">会议</em>' : '') + '</div><div class="r-count">' +
       (live ? '当前' : '最近') + '</div>';
     row.onclick = () => { if (r.room !== room) switchRoom(r.room); };
     list.appendChild(row);
@@ -1750,6 +1755,7 @@ function renderProviderBox() {
     const row = document.createElement('div');
     row.className = 'room-item';
     row.innerHTML = '<div class="r-name">' + escapeHtml(r.room) +
+      (r.kind === 'meeting' ? ' <em class="kind-tag">会议</em>' : '') +
       (r.hasPwd ? ' <svg class="ic lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>' : '') +
       '</div><div class="r-count">' + r.count + ' 人' + (r.waiting ? ' · 等 ' + r.waiting : '') + '</div>';
     row.onclick = () => openRoomAdmin(r);
@@ -1822,6 +1828,7 @@ function openRoomAdmin(r) {
   openSheet({
     title: '房间 ' + r.room,
     html:
+      '<div class="pv-row"><span>类型</span><span>' + (r.kind === 'meeting' ? '会议间' : '频道') + '</span></div>' +
       '<div class="pv-row"><span>在线人数</span><span>' + (r.count || 0) + ' 人' + (r.waiting ? ' · 等候 ' + r.waiting : '') + '</span></div>' +
       '<div class="pv-row"><span>房主</span><span>' + escapeHtml(r.ownerName || '—') + '</span></div>' +
       '<div class="pv-row"><span>密码</span><span>' + (r.hasPwd ? '有' : '无') + '</span></div>' +
@@ -2206,16 +2213,20 @@ function syncMediaToPeer(id) {
 
 async function startMeeting() {
   if (inMeeting) return;
-  let stream = null;
+  // 预览页已经开过摄像头/麦克风：直接把那条流交过来，不再二次授权
+  let stream = pendingStream || null;
+  pendingStream = null;
   // 手机同时解码两路视频、还要编码自己这一路，默认 720p 会把中端机直接拖到掉帧
   const videoAsk = qualityAsk(prefs.quality);
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true },
-      video: videoAsk,
-    });
-  } catch (err) {
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); } catch (_) {}
+  if (!stream) {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+        video: videoAsk,
+      });
+    } catch (err) {
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); } catch (_) {}
+    }
   }
   if (!stream) {
     // 无可用设备或未授权：以只看不说模式入会
@@ -2360,7 +2371,8 @@ function buildLocalTile() {
     <div class="tile-avatar"><div class="avatar ${avClass('self', myName)}">${escapeHtml(avatarText(myName))}</div></div>
     <video autoplay playsinline muted></video>
     <div class="tile-label">${escapeHtml(myName)}（我）</div>
-    <div class="tile-flags"></div>`;
+    <div class="tile-flags"></div>
+    <button class="tile-fs" type="button" title="放大这个人"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 00-2 2v3M16 3h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3M16 21h3a2 2 0 002-2v-3"/></svg></button>`;
   grid.appendChild(tile);
   tile.classList.toggle('mirror', !!prefs.mirror);
   // 有美颜时本地预览也要看到处理后的画面，不然自己看到的和别人看到的不一样
@@ -2380,7 +2392,8 @@ function attachRemote(id, name, stream) {
       <div class="tile-avatar"><div class="avatar ${avClass(id, name)}">${escapeHtml(avatarText(name))}</div></div>
       <video autoplay playsinline></video>
       <div class="tile-label">${escapeHtml(name)}</div>
-      <div class="tile-flags"></div>`;
+      <div class="tile-flags"></div>
+    <button class="tile-fs" type="button" title="放大这个人"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 00-2 2v3M16 3h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3M16 21h3a2 2 0 002-2v-3"/></svg></button>`;
     $('videoGrid').appendChild(tile);
   }
   if (stream) tile.querySelector('video').srcObject = stream;
@@ -2471,6 +2484,83 @@ async function stopShare() {
   sysMeet('你停止了屏幕共享');
 }
 
+// ---------- 会议房 / 频道房 ----------
+let joinedRoom = '';   // 已经确认进房的那个房间号，防止重复开会
+
+function markJoined() {
+  if (!room || joinedRoom === room) return;
+  joinedRoom = room;
+  if (roomKind === 'meeting') applyRoomKind();
+}
+
+// 会议房：进来就是会议，侧栏收起、会议铺满，聊天退到会内消息
+function applyRoomKind() {
+  const isMeet = roomKind === 'meeting';
+  document.body.classList.toggle('meeting-room', isMeet);
+  if ($('sideRoom')) $('sideRoom').textContent = (isMeet ? '会议 ' : '#') + room;
+  if ($('chatTitle')) $('chatTitle').textContent = (isMeet ? '会议 ' : '#') + room;
+  if (isMeet) {
+    if (!inMeeting) startMeeting();
+    setTimeout(() => {
+      if (roomKind !== 'meeting') return;
+      if (!theaterMode) toggleTheater(true, true);
+      setLayout(prefs.meetLayout || 'side', true);
+    }, 300);
+    toast('会议已开始 · ' + room, 2200);
+  } else {
+    if (theaterMode) toggleTheater(false, true);
+    setLayout('grid', true);
+  }
+}
+
+// 布局三档：宫格 / 演讲者（一大带缩略）/ 侧栏（画面 + 会内消息）
+function setLayout(mode, silent) {
+  const ly = ['grid', 'speaker', 'side'].includes(mode) ? mode : 'grid';
+  prefs.meetLayout = ly;
+  savePrefs();
+  const g = $('videoGrid');
+  if (g) g.dataset.layout = ly;
+  const m = $('meetingGrid');
+  if (m) m.classList.toggle('side-hidden', ly !== 'side');
+  document.querySelectorAll('#layoutSeg .mb-seg-item').forEach((b) => b.classList.toggle('active', b.dataset.ly === ly));
+  if (ly === 'speaker') pickSpeakerTile();
+  layoutGrid();
+  if (!silent) toast(ly === 'grid' ? '宫格布局' : ly === 'speaker' ? '演讲者布局' : '带侧栏布局', 1400);
+}
+
+// 演讲者画面优先：屏幕共享 > 被点过的人 > 第一个远端 > 自己
+function pickSpeakerTile() {
+  const g = $('videoGrid');
+  if (!g) return;
+  let on = g.querySelector('.tile[data-share="1"]');
+  if (!on) on = g.querySelector('.tile.picked');
+  if (!on) {
+    const remotes = [...g.querySelectorAll('.tile:not(#tile-local)')];
+    on = remotes[0] || g.querySelector('#tile-local');
+  }
+  g.querySelectorAll('.tile.onair').forEach((t) => t.classList.remove('onair'));
+  if (on) on.classList.add('onair');
+}
+
+// 单个人画面放大到全屏；再点一次、按 Esc 或点任意处收回
+function focusTile(tile) {
+  if (!tile) return;
+  const already = tile.classList.contains('tile-full');
+  document.querySelectorAll('.tile.tile-full').forEach((t) => t.classList.remove('tile-full'));
+  document.body.classList.toggle('tile-full-open', !already);
+  if (!already) {
+    tile.classList.add('tile-full');
+    document.querySelectorAll('.tile.picked').forEach((t) => t.classList.remove('picked'));
+    tile.classList.add('picked');
+  }
+}
+function exitTileFocus() {
+  if (!document.body.classList.contains('tile-full-open')) return false;
+  document.querySelectorAll('.tile.tile-full').forEach((t) => t.classList.remove('tile-full'));
+  document.body.classList.remove('tile-full-open');
+  return true;
+}
+
 function hangup() {
   if (theaterMode) toggleTheater(false, true);
   if (screenStream) { screenStream.getTracks().forEach((t) => t.stop()); screenStream = null; sharing = false; }
@@ -2485,6 +2575,9 @@ function hangup() {
     p.state = { mic: true, cam: true, sharing: false, hand: false };
   });
   clearInterval(meetingTimerId); meetingTimerId = null;
+  document.body.classList.remove('meeting-room');
+  joinedRoom = '';
+  layoutGrid();
   $('videoGrid').innerHTML = '';
   $('meetingGrid').classList.remove('show');
   setMeetLayout(false);
@@ -3340,10 +3433,11 @@ function renderRecent() {
 
 // ---------- 视图切换 ----------
 function showPanel(which) {
-  const hero = $('heroView'), st = $('startView'), jn = $('joinView2');
+  const hero = $('heroView'), st = $('startView'), jn = $('joinView2'), pv = $('previewView');
   hero.style.display = which === 'hero' ? '' : 'none';
   st.classList.toggle('show', which === 'start');
   jn.classList.toggle('show', which === 'join');
+  if (pv) pv.classList.toggle('show', which === 'preview');
   if (which === 'start') {
     if (!$('newRoomInput').value) $('newRoomInput').value = genRoomName();
     if (!$('startNameInput').value) $('startNameInput').value = prefs.name || '';
@@ -3737,6 +3831,267 @@ function applyInvite(text, opts) {
   return { hit, parsed: p };
 }
 
+// ---------- 创建 / 加入：会议与频道分开走 ----------
+function closeAcSubs() {
+  ['createSub', 'joinSub'].forEach((id) => { const el = $(id); if (el) el.hidden = true; });
+  ['quickCard', 'joinCard'].forEach((id) => { const el = $(id); if (el) el.setAttribute('aria-expanded', 'false'); });
+}
+function toggleAcSub(which) {
+  const sub = $(which);
+  if (!sub) return;
+  const card = $(which === 'createSub' ? 'quickCard' : 'joinCard');
+  const willOpen = sub.hidden;
+  closeAcSubs();
+  sub.hidden = !willOpen;
+  if (card) card.setAttribute('aria-expanded', String(willOpen));
+}
+
+// 创建会议：现生成 9 位会议码，进去直接开会
+async function createMeeting() {
+  closeAcSubs();
+  if (entering) return;
+  pendingKind = 'meeting';
+  joinMode = false;
+  pwdEnabled = false;
+  if ($('pwdSwitch')) $('pwdSwitch').classList.remove('on');
+  if ($('startPwdInput')) $('startPwdInput').value = '';
+  if ($('startNameInput')) $('startNameInput').value = (prefs.name || '').trim() || '我';
+  if ($('newRoomInput')) $('newRoomInput').value = newRoomCode();
+  setStartMode('auto');
+  if (!NATIVE) {
+    // 网页版没有本机信令，只能拿别人的节点开会
+    showPanel('start');
+    if ($('startTitle')) $('startTitle').textContent = '创建会议';
+    if ($('doStartBtn')) $('doStartBtn').textContent = '创建会议';
+    setStartMode('manual');
+    startRunKind('meeting', '创建会议');
+    toast('网页版不能自建入口：填一条信令地址就能开会议', 3600);
+    return;
+  }
+  await enterRoom(false, 'meeting');
+}
+
+// 创建频道：频道名用文字，进去先聊天
+function createChannel() {
+  closeAcSubs();
+  pendingKind = 'channel';
+  joinMode = false;
+  showPanel('start');
+  if ($('newRoomInput')) $('newRoomInput').value = genRoomName();
+  if ($('startNameInput')) $('startNameInput').value = (prefs.name || '').trim() || '我';
+  startRunKind('channel', '创建频道');
+}
+
+// 加入会议：走预览页，先试摄像头和声音
+function joinMeeting() {
+  closeAcSubs();
+  pendingKind = 'meeting';
+  joinMode = true;
+  showPanel('join');
+  startRunKind('meeting', '加入会议');
+  if ($('joinRoomInput')) {
+    $('joinRoomInput').placeholder = '9 位会议码，例如 482913607';
+    $('joinRoomInput').focus();
+  }
+  if ($('doJoinBtn')) $('doJoinBtn').textContent = '下一步：预览';
+}
+
+// 加入频道：直接进聊天
+function joinChannel() {
+  closeAcSubs();
+  pendingKind = 'channel';
+  joinMode = true;
+  showPanel('join');
+  startRunKind('channel', '加入频道');
+  if ($('joinRoomInput')) {
+    $('joinRoomInput').placeholder = '频道名，例如 team-4821';
+    $('joinRoomInput').focus();
+  }
+  if ($('doJoinBtn')) $('doJoinBtn').textContent = '加入频道';
+}
+
+// 表单标题、按钮文案跟着「会议/频道」走，避免同一个表单两种含义混着写
+function startRunKind(kind, title) {
+  const meet = kind === 'meeting';
+  if ($('startTitle')) $('startTitle').textContent = title;
+  if ($('joinViewTitle')) $('joinViewTitle').textContent = title;
+  if ($('doStartBtn')) $('doStartBtn').textContent = title;
+  if ($('pvTitle')) $('pvTitle').textContent = title;
+  const st = $('startView'); if (st) st.dataset.kind = kind;
+  const jn = $('joinView2'); if (jn) jn.dataset.kind = kind;
+  const hint = $('startModeHint');
+  if (hint && meet) hint.textContent = '自动：后台起本机信令，会议码与入口都填好；发起后直接进会议。';
+  if (hint && !meet) hint.textContent = '自动：后台起本机信令 + 公网隧道，入口自动填好并生成邀请。';
+}
+
+// ---------- 入会预览 ----------
+let pvStream = null;
+let pendingStream = null;
+let pvMicOn = true;
+let pvCamOn = false;
+let pvLevelRaf = 0;
+let pvAudioCtx = null;
+let pvPending = null;
+
+function showPanelPreview() {
+  const hero = $('heroView'), st = $('startView'), jn = $('joinView2'), pv = $('previewView');
+  if (hero) hero.style.display = 'none';
+  if (st) st.classList.remove('show');
+  if (jn) jn.classList.remove('show');
+  if (pv) pv.classList.add('show');
+}
+
+async function openPreview() {
+  const rm = (($('joinRoomInput') || {}).value || '').trim();
+  const nm = (($('joinNameInput') || {}).value || '').trim() || prefs.name || '';
+  const pw = (($('joinPwdInput') || {}).value || '').trim();
+  const sig = (($('joinSignalInput') || {}).value || '').trim();
+  clearErr('joinErr');
+  if (!rm) { showErr('joinErr', '请先填会议号'); $('joinRoomInput').focus(); return; }
+  if (joinEntryMode !== 'direct' && !/^\d{6,9}$/.test(rm)) {
+    showErr('joinErr', '会议码用 6-9 位数字');
+    $('joinRoomInput').focus();
+    return;
+  }
+  pvPending = { room: rm, name: nm, pwd: pw, sig, mode: joinEntryMode };
+  showPanelPreview();
+  if ($('pvSub')) {
+    $('pvSub').textContent = '会议 ' + rm + (sig ? ' · ' + sig : (joinEntryMode === 'direct' ? '' : ' · 信令按会议号自动匹配'));
+  }
+  if ($('pvNameInput')) $('pvNameInput').value = nm || (prefs.name || '');
+  if ($('pvErr')) clearErr('pvErr');
+  pvMicOn = !!prefs.autoMic;
+  pvCamOn = !!prefs.autoCam;
+  await refreshPreviewMedia();
+  syncPreviewUI();
+  startPreviewLevel();
+}
+
+function stopPreviewMedia() {
+  stopPreviewLevel();
+  if (pvStream) { pvStream.getTracks().forEach((t) => { try { t.stop(); } catch {} }); pvStream = null; }
+  const v = $('pvVideo');
+  if (v) v.srcObject = null;
+}
+
+async function refreshPreviewMedia() {
+  const wantV = pvCamOn;
+  const wantA = pvMicOn;
+  if (!wantV && !wantA) { stopPreviewMedia(); syncPreviewUI(); return; }
+  let needNew = !pvStream;
+  if (pvStream) {
+    const hasV = pvStream.getVideoTracks().length > 0;
+    const hasA = pvStream.getAudioTracks().length > 0;
+    if ((wantV && !hasV) || (wantA && !hasA)) needNew = true;
+  }
+  if (needNew) {
+    stopPreviewMedia();
+    try {
+      pvStream = await navigator.mediaDevices.getUserMedia({
+        audio: wantA ? { echoCancellation: true, noiseSuppression: true } : false,
+        video: wantV ? qualityAsk(prefs.quality) : false,
+      });
+    } catch (e) {
+      try { pvStream = await navigator.mediaDevices.getUserMedia({ audio: wantA, video: wantV }); } catch (_) { pvStream = null; }
+    }
+  }
+  if (pvStream) {
+    pvStream.getVideoTracks().forEach((t) => { t.enabled = wantV; });
+    pvStream.getAudioTracks().forEach((t) => { t.enabled = wantA; });
+    const v = $('pvVideo');
+    if (v) {
+      v.srcObject = pvStream;
+      v.classList.toggle('mirror', !!prefs.mirror);
+    }
+  }
+  syncPreviewUI();
+}
+
+function syncPreviewUI() {
+  const hasV = !!(pvStream && pvStream.getVideoTracks().length && pvCamOn);
+  if ($('pvVideo')) $('pvVideo').classList.toggle('on', hasV);
+  if ($('pvAvatarWrap')) $('pvAvatarWrap').classList.toggle('off', hasV);
+  if ($('pvAvatar')) $('pvAvatar').textContent = avatarText((($('pvNameInput') || {}).value || prefs.name || '?').trim());
+  if ($('pvCamBtn')) $('pvCamBtn').classList.toggle('off', !pvCamOn);
+  if ($('pvMicBtn')) $('pvMicBtn').classList.toggle('off', !pvMicOn);
+  if ($('pvTip')) {
+    $('pvTip').textContent = !pvStream
+      ? '没有拿到麦克风或摄像头，可以只用文字进会'
+      : (pvCamOn ? '看到自己就说明没问题，可以入会了' : '摄像头关着，只发声音');
+  }
+  if ($('pvJoinBtn')) $('pvJoinBtn').disabled = false;
+}
+
+function startPreviewLevel() {
+  stopPreviewLevel();
+  if (!pvStream || !pvStream.getAudioTracks().length) return;
+  try {
+    pvAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = pvAudioCtx.createMediaStreamSource(pvStream);
+    const an = pvAudioCtx.createAnalyser();
+    an.fftSize = 512;
+    src.connect(an);
+    const buf = new Uint8Array(an.frequencyBinCount);
+    const bar = $('pvLevel');
+    const tick = () => {
+      an.getByteTimeDomainData(buf);
+      let peak = 0;
+      for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i] - 128));
+      if (bar && bar.firstElementChild) bar.firstElementChild.style.width = Math.min(100, Math.round((peak / 56) * 100)) + '%';
+      pvLevelRaf = requestAnimationFrame(tick);
+    };
+    tick();
+  } catch {}
+}
+function stopPreviewLevel() {
+  if (pvLevelRaf) cancelAnimationFrame(pvLevelRaf);
+  pvLevelRaf = 0;
+  if (pvAudioCtx) { try { pvAudioCtx.close(); } catch {} pvAudioCtx = null; }
+  const bar = $('pvLevel');
+  if (bar && bar.firstElementChild) bar.firstElementChild.style.width = '0%';
+}
+
+// 确认入会：把预览的流和设备开关一起带进会议
+async function confirmJoin() {
+  if (!pvPending) return;
+  const nm = (($('pvNameInput') || {}).value || '').trim();
+  if (!nm) { showErr('pvErr', '请填写名字'); $('pvNameInput').focus(); return; }
+  prefs.name = nm;
+  prefs.autoMic = pvMicOn;
+  prefs.autoCam = pvCamOn;
+  savePrefs();
+  if ($('joinRoomInput')) $('joinRoomInput').value = pvPending.room;
+  if ($('joinNameInput')) $('joinNameInput').value = nm;
+  if ($('joinPwdInput')) $('joinPwdInput').value = pvPending.pwd || '';
+  if ($('joinSignalInput')) $('joinSignalInput').value = pvPending.sig || '';
+  setJoinMode(pvPending.mode);
+  // 预览那条流直接交给会议，摄像头不用再授权一次
+  if (pvStream) {
+    pendingStream = pvStream;
+    pvStream = null;
+    stopPreviewLevel();
+  }
+  closePreviewOnly();
+  await enterRoom(true, 'meeting');
+}
+
+// 只关预览，不动流（流已交给会议）
+function closePreviewOnly() {
+  stopPreviewLevel();
+  const v = $('pvVideo');
+  if (v) v.srcObject = null;
+  const pv = $('previewView');
+  if (pv) pv.classList.remove('show');
+}
+
+// 从预览页返回时要把设备放掉，不然摄像头灯一直亮着
+function leavePreview() {
+  stopPreviewMedia();
+  pvPending = null;
+  closePreviewOnly();
+  showPanel(joinMode ? 'join' : 'hero');
+}
+
 // 快速发起：把会议号与信令地址准备好摆出来，绝不替用户按下「发起」
 function quickStart() {
   if (!NATIVE) {
@@ -3760,6 +4115,9 @@ function quickStart() {
 function backToForm(reason) {
   try { if (ws) { ws.onclose = null; ws.close(); ws = null; } } catch {}
   peers.clear();
+  joinedRoom = '';
+  document.body.classList.remove('meeting-room');
+  exitTileFocus();
   $('appView').style.display = 'none';
   $('homeView').style.display = '';
   showPanel(joinMode ? 'join' : 'hero');
@@ -3781,8 +4139,10 @@ function updateFootNode() {
 
 // ---------- 进入频道 ----------
 let entering = false;
-async function enterRoom(isJoin) {
+async function enterRoom(isJoin, kind) {
   if (entering) return;
+  // 没显式指定就沿用表单上选定的类型
+  const wantKind = kind === 'meeting' ? 'meeting' : (kind === 'channel' ? 'channel' : pendingKind);
   const errId = isJoin ? 'joinErr' : 'startErr';
   const nameEl = isJoin ? $('joinNameInput') : $('startNameInput');
   const roomEl = isJoin ? $('joinRoomInput') : $('newRoomInput');
@@ -3815,6 +4175,7 @@ async function enterRoom(isJoin) {
   try {
     myName = nm;
     room = rm;
+    roomKind = wantKind;
     joinMode = isJoin;
     prefs.name = nm;
     savePrefs();
@@ -3873,6 +4234,7 @@ async function enterRoom(isJoin) {
     $('chatBody').innerHTML = '<div class="empty" id="emptyState"><div class="big">还没有消息</div><div>发送后所有在线成员同时收到加密副本</div></div>';
     loadHistory();
     pushRecent(room);
+    rememberRoom(room, roomKind);
     retryCount = 0;
     await connectSignal();
     // 记住这次进房的完整参数：iOS 上页面被 WebKit 回收重载后，靠它原地回到房间，
@@ -3881,7 +4243,7 @@ async function enterRoom(isJoin) {
       sessionStorage.setItem('ss_live', JSON.stringify({
         t: Date.now(), name: myName, room, pwd: plainPwd || '',
         // 记实际连上的那条 ws 地址最保险：没手填信令时 forcedNode 是空的
-        join: !!isJoin, node: (ws && ws.url) || forcedNode || '', pub: publicWs || '', lan: lanUrl || '',
+        join: !!isJoin, kind: roomKind, node: (ws && ws.url) || forcedNode || '', pub: publicWs || '', lan: lanUrl || '',
       }));
     } catch {}
     if (localStorage.getItem(outboxKey())) flushOutbox();
@@ -3991,7 +4353,7 @@ function restore() {
   updateFootNode();
 }
 
-$('quickCard').onclick = () => quickStart();
+$('quickCard').onclick = () => toggleAcSub('createSub');
 $('startCard').onclick = () => {
   if (!NATIVE) {
     toast('网页版不建立公网入口。用桌面版发起，或粘贴邀请加入', 3600);
@@ -3999,8 +4361,28 @@ $('startCard').onclick = () => {
   }
   showPanel('start');
 };
-$('joinCard').onclick = () => showPanel('join');
-document.querySelectorAll('[data-back]').forEach((b) => { b.onclick = () => showPanel('hero'); });
+$('joinCard').onclick = () => toggleAcSub('joinSub');
+if ($('newMeetingBtn')) $('newMeetingBtn').onclick = createMeeting;
+if ($('newChannelBtn')) $('newChannelBtn').onclick = createChannel;
+if ($('joinMeetingBtn')) $('joinMeetingBtn').onclick = joinMeeting;
+if ($('joinChannelBtn')) $('joinChannelBtn').onclick = joinChannel;
+// 点空白处收起二级菜单
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#createWrap') || e.target.closest('#joinWrap')) return;
+  closeAcSubs();
+});
+// Esc 先收放大的人，再收二级菜单
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (exitTileFocus()) return;
+  closeAcSubs();
+});
+document.querySelectorAll('[data-back]').forEach((b) => {
+  b.onclick = () => {
+    if (b.closest('#previewView')) { leavePreview(); return; }
+    showPanel('hero');
+  };
+});
 
 // 发起：自动建入口 / 用已有信令
 document.querySelectorAll('#startModeSeg .seg-item').forEach((b) => {
@@ -4067,8 +4449,57 @@ $('pwdSwitch').onclick = () => {
     ? '关闭密码后，任何知道频道号的人都能进入。'
     : '当前无密码，任何知道频道号的人都能进入。';
 };
-$('doStartBtn').onclick = () => enterRoom(false);
-$('doJoinBtn').onclick = () => enterRoom(true);
+$('doStartBtn').onclick = () => enterRoom(false, pendingKind);
+$('doJoinBtn').onclick = () => {
+  if (pendingKind === 'meeting') { openPreview(); return; }
+  enterRoom(true, 'channel');
+};
+
+// ---- 入会预览事件 ----
+if ($('pvCamBtn')) $('pvCamBtn').onclick = async () => {
+  pvCamOn = !pvCamOn;
+  await refreshPreviewMedia();
+  startPreviewLevel();
+};
+if ($('pvMicBtn')) $('pvMicBtn').onclick = async () => {
+  pvMicOn = !pvMicOn;
+  await refreshPreviewMedia();
+  startPreviewLevel();
+};
+if ($('pvMicTest')) $('pvMicTest').onclick = () => {
+  if (!pvStream || !pvStream.getAudioTracks().length) { toast('麦克风没开'); return; }
+  toast('对着麦克风说句话，下面那条会跳');
+  startPreviewLevel();
+};
+if ($('pvJoinBtn')) $('pvJoinBtn').onclick = confirmJoin;
+if ($('pvNameInput')) $('pvNameInput').addEventListener('input', () => {
+  if ($('pvAvatar')) $('pvAvatar').textContent = avatarText(($('pvNameInput').value || '?').trim());
+});
+
+// ---- 会议布局切换 ----
+document.querySelectorAll('#layoutSeg .mb-seg-item').forEach((b) => {
+  b.onclick = () => setLayout(b.dataset.ly);
+});
+
+// ---- 视频格：点放大键或双击 → 单个人全屏 ----
+if ($('videoGrid')) {
+  $('videoGrid').addEventListener('click', (e) => {
+    const tile = e.target.closest('.tile');
+    if (!tile) return;
+    if (e.target.closest('.tile-fs') || document.body.classList.contains('tile-full-open')) {
+      focusTile(tile);
+      return;
+    }
+    if (prefs.meetLayout === 'speaker' || ($('videoGrid').dataset.layout === 'speaker')) {
+      $('videoGrid').querySelectorAll('.tile.onair').forEach((t) => t.classList.remove('onair'));
+      tile.classList.add('onair');
+    }
+  });
+  $('videoGrid').addEventListener('dblclick', (e) => {
+    const tile = e.target.closest('.tile');
+    if (tile) focusTile(tile);
+  });
+}
 ['startNameInput', 'startPwdInput', 'newRoomInput'].forEach((id) => {
   $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); enterRoom(false); } });
 });
@@ -4387,16 +4818,12 @@ syncBeautyUI();
   })();
 })();
 
-// 网页版没有能力建立公网入口：发起入口置灰，只留加入
+// 网页版建不了公网入口，但只要有一条信令就能开会议/开频道，所以首页入口不置灰
 if (!NATIVE) {
-  ['quickCard', 'startCard'].forEach((id) => {
-    const c = $(id);
-    if (!c) return;
-    c.classList.add('disabled');
-    c.setAttribute('aria-disabled', 'true');
-  });
+  const c = $('startCard');
+  if (c) { c.classList.add('disabled'); c.setAttribute('aria-disabled', 'true'); }
   const b = $('quickBadge');
-  if (b) b.hidden = false;
+  if (b) { b.hidden = false; b.textContent = '需信令'; }
 
   // 纯静态托管既没有地址簿也没有同源信令：默认走直连，别让人点「按会议号」白撞一次
   (async () => {
@@ -4584,10 +5011,10 @@ async function resumeLive() {
   publicWs = st.pub || '';
   lanUrl = st.lan || '';
 
-  await enterRoom(st.join);
+  await enterRoom(st.join, st.kind);
   if (room) {
     // 网络和信令都回来了，把摄像头也恢复，用户不用再点一次「开始会议」
-    setTimeout(() => { try { $('callBtn').click(); } catch {} }, 600);
+    if (roomKind !== 'meeting') setTimeout(() => { try { $('callBtn').click(); } catch {} }, 600);
     return true;
   }
   try { sessionStorage.removeItem('ss_live'); } catch {}

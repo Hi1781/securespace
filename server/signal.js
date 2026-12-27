@@ -40,8 +40,8 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
 
 // 这几个地址是可选的加速通道，留空就纯走同源
 const CDN_ASSETS = {
-  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/CMZe9lr84Q',
-  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/BCvKyYRGlK',
+  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/0MVhq8ECQf',
+  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/lU6ixBqOtV',
   // 大房间客户端也要能走 CDN，否则桌面版/单文件版连不上 /sfu
   'sfu-client.js': process.env.CDN_SFU || 'https://aka.doubaocdn.com/s/JGBWcglzdU',
   'qrcode.js': process.env.CDN_QR || 'https://aka.doubaocdn.com/s/DJpv2NryOA',
@@ -241,6 +241,7 @@ function providerRooms() {
       waiting: r.waiting.size,
       ownerName,
       locked: !!r.locked,
+      kind: r.kind || 'channel',
       hasPwd: !!r.keyHash,
       providerName: r.providerName || provider.name || '贡献者',
       mine: (r.providerName || provider.name || '贡献者') === (provider.name || '贡献者'),
@@ -256,10 +257,13 @@ const ROLE_LABEL = { owner: '房主', host: '管理员', cohost: '协管', membe
 function sha256(t) {
   return crypto.createHash('sha256').update(String(t)).digest('hex');
 }
-function roomOf(name) {
+function roomOf(name, kind) {
   let r = rooms.get(name);
   if (!r) {
     r = {
+      // meeting：会议间，进去就是会议，聊天退到会内侧栏
+      // channel：频道，进去是聊天工作区，会议要自己点开
+      kind: kind === 'meeting' ? 'meeting' : 'channel',
       members: new Map(), waiting: new Map(),
       ownerKey: null, keyHash: null,
       locked: false, mutedAll: false, everyoneHost: false,
@@ -320,6 +324,7 @@ function snapshotRoom(r) {
     waitingCount: r.waiting.size,
     hands: r.hands.length,
     breakoutOpen: !!(r.breakouts && !r.breakouts.ended),
+    kind: r.kind || 'channel',
   };
 }
 
@@ -526,14 +531,16 @@ wss.on('connection', (ws) => {
         // 客户端只发 PBKDF2 派生值，服务端只存它的哈希，从不接触密码原文
         const keyRaw = msg.roomKey ? String(msg.roomKey) : '';
         const keyHash = keyRaw ? sha256(keyRaw) : null;
+        // 客户端声明这次要建的是哪种房间；房间已存在则以它诞生时的类型为准
+        const wantKind = msg.kind === 'meeting' ? 'meeting' : 'channel';
 
         // 房间不存在时不偷偷建一个：先看贡献者定的策略。
         // 贡献者自己的人（认领过）免审，否则他的房间空置被回收后就回不去了。
         let r = rooms.get(roomName);
         if (!r) {
           if (ws.isProvider || provider.policy === 'open') {
-            r = roomOf(roomName);
-            send(ws, { type: 'room-created', room: roomName });
+            r = roomOf(roomName, wantKind);
+            send(ws, { type: 'room-created', room: roomName, kind: r.kind });
           } else if (provider.policy === 'apply') {
             send(ws, { type: 'room-missing', policy: 'apply', room: roomName });
             return;

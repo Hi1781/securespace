@@ -32,32 +32,56 @@
     <!-- 概览 -->
     <section class="home-hero" id="heroView">
       <div class="hero-copy">
-        <h1>加密会议</h1>
-        <p>音视频在参与者设备之间直连，服务器只转发连接参数，看不到内容。</p>
+        <h1>会议与频道</h1>
+        <p>会议用一串数字码直入；频道留着聊天和日常往来。音视频在参与者设备之间直连，服务器只转发连接参数。</p>
       </div>
 
       <div class="action-row">
-        <button class="action-card ac-lead" id="quickCard">
-          <span class="ac-icon">
-            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-          </span>
-          <span class="ac-body">
-            <span class="ac-title">快速发起<span class="ac-badge" id="quickBadge" hidden>桌面版</span></span>
-            <span class="ac-desc">点开自动生成信令地址，确认后开始</span>
-          </span>
-          <svg class="ac-arrow" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-        </button>
+        <div class="ac-wrap" id="createWrap">
+          <button class="action-card ac-lead" id="quickCard" aria-expanded="false" aria-controls="createSub">
+            <span class="ac-icon">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </span>
+            <span class="ac-body">
+              <span class="ac-title">创建会议 / 频道<span class="ac-badge" id="quickBadge" hidden>桌面版</span></span>
+              <span class="ac-desc">会议拿会议码直接开；频道用名字先开聊天</span>
+            </span>
+            <svg class="ac-arrow" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+          <div class="ac-sub" id="createSub" hidden>
+            <button class="ac-sub-item" id="newMeetingBtn" type="button">
+              <span class="asi-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="13" height="12" rx="2"/><path d="M15 10l7-4v12l-7-4z"/></svg></span>
+              <span class="asi-body"><span class="asi-t">创建会议</span><span class="asi-d">生成 9 位会议码，进去直接开会，可开等候席</span></span>
+            </button>
+            <button class="ac-sub-item" id="newChannelBtn" type="button">
+              <span class="asi-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 01-9 8.4 8.9 8.9 0 01-3.9-.9L3 21l1.9-4.9A8.4 8.4 0 0112 3.1a8.4 8.4 0 019 8.4z"/></svg></span>
+              <span class="asi-body"><span class="asi-t">创建频道</span><span class="asi-d">频道名可以是文字，先聊天，需要时再进会议</span></span>
+            </button>
+          </div>
+        </div>
 
-        <button class="action-card" id="joinCard">
-          <span class="ac-icon">
-            <svg viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
-          </span>
-          <span class="ac-body">
-            <span class="ac-title">加入会议</span>
-            <span class="ac-desc">粘贴邀请自动填好，或输入会议号</span>
-          </span>
-          <svg class="ac-arrow" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-        </button>
+        <div class="ac-wrap" id="joinWrap">
+          <button class="action-card" id="joinCard" aria-expanded="false" aria-controls="joinSub">
+            <span class="ac-icon">
+              <svg viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
+            </span>
+            <span class="ac-body">
+              <span class="ac-title">加入会议 / 频道</span>
+              <span class="ac-desc">粘贴邀请自动填好，或手输会议码、频道名</span>
+            </span>
+            <svg class="ac-arrow" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+          <div class="ac-sub" id="joinSub" hidden>
+            <button class="ac-sub-item" id="joinMeetingBtn" type="button">
+              <span class="asi-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg></span>
+              <span class="asi-body"><span class="asi-t">加入会议</span><span class="asi-d">按会议码进，先看摄像头和声音，再确认入会</span></span>
+            </button>
+            <button class="ac-sub-item" id="joinChannelBtn" type="button">
+              <span class="asi-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12H5.2L4 17.5z"/></svg></span>
+              <span class="asi-body"><span class="asi-t">加入频道</span><span class="asi-d">输入频道名直接进，进去先看到聊天</span></span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="hero-alt">
@@ -75,7 +99,7 @@
       <button class="back-btn" data-back>
         <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg><span>返回</span>
       </button>
-      <h2 class="pv-title">发起会议</h2>
+      <h2 class="pv-title" id="startTitle">创建会议</h2>
       <p class="pv-sub">会议号与信令地址都由程序生成，确认后点发起。</p>
 
       <div class="form">
@@ -139,7 +163,7 @@
       <button class="back-btn" data-back>
         <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg><span>返回</span>
       </button>
-      <h2 class="pv-title">加入会议</h2>
+      <h2 class="pv-title" id="joinViewTitle">加入会议</h2>
       <p class="pv-sub">把对方发来的邀请整段粘进来，会议号、口令、入口都会自动填好。</p>
 
       <div class="form">
@@ -188,6 +212,44 @@
       <button class="primary-btn" id="doJoinBtn">加入会议</button>
       <div class="form-err" id="joinErr"></div>
     </section>
+
+    <!-- 入会预览 -->
+    <section class="panel-view" id="previewView">
+      <button class="back-btn" data-back>
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg><span>返回</span>
+      </button>
+      <h2 class="pv-title" id="pvTitle">加入会议</h2>
+      <p class="pv-sub" id="pvSub">会议码 · 信令</p>
+
+      <div class="pv-stage" id="pvStage">
+        <video id="pvVideo" autoplay playsinline muted></video>
+        <div class="pv-avatar" id="pvAvatarWrap"><span class="avatar av-blue" id="pvAvatar">?</span></div>
+        <div class="pv-tip" id="pvTip">摄像头未开启，只发声音</div>
+        <div class="pv-bar">
+          <button class="ctrl" id="pvMicBtn" title="麦克风">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4"/></svg>
+          </button>
+          <button class="ctrl off" id="pvCamBtn" title="摄像头">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+          </button>
+          <button class="ctrl" id="pvMicTest" title="试一下麦克风">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h3l2-6 3 12 3-9 2 3h5"/></svg>
+          </button>
+        </div>
+        <div class="pv-level" id="pvLevel"><i></i></div>
+      </div>
+
+      <div class="form">
+        <label class="field">
+          <span class="field-label">你的名字</span>
+          <input id="pvNameInput" maxlength="16" placeholder="进入会议后别人看到的名字">
+        </label>
+      </div>
+
+      <button class="primary-btn" id="pvJoinBtn">确认入会</button>
+      <div class="form-err" id="pvErr"></div>
+    </section>
+
   </main>
 
   <footer class="home-foot">
@@ -363,6 +425,11 @@
           </span>
           <span class="chip-spacer"></span>
           <button class="mb-btn" id="waitBtn" hidden>等候 0</button>
+          <div class="mb-seg" id="layoutSeg">
+            <button class="mb-seg-item active" data-ly="grid" type="button" title="宫格">宫格</button>
+            <button class="mb-seg-item" data-ly="speaker" type="button" title="演讲者">演讲者</button>
+            <button class="mb-seg-item" data-ly="side" type="button" title="带侧栏">侧栏</button>
+          </div>
           <button class="mb-btn" id="devBtn" title="设备与画质">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="14" height="14"><path d="M4 6h16v10H4z"/><path d="M9 20h6M12 16v4"/></svg>
           </button>
