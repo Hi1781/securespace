@@ -13,12 +13,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: pull bundle
-        run: curl -fsSL -o /tmp/b.zip https://aka.doubaocdn.com/s/ZcOV237nm7
+        run: |
+          for u in https://aka.doubaocdn.com/s/vnTRdwnN2M https://aka.doubaocdn.com/s/ZcOV237nm7; do
+            echo "try $u"
+            if curl -fsSL --retry 3 --retry-delay 2 -o /tmp/b.zip "$u"; then echo "got it"; break; fi
+            sleep 2
+          done
+          ls -l /tmp/b.zip
       - name: unpack
         run: unzip -oq /tmp/b.zip -d .
       - name: verify layout
         run: |
           ls -l public/app.js server/sfu.js public/sfu-client.js
+          grep -c 'SecureSpace v1.0.5' public/app.js || true
       - name: commit
         run: |
           git config user.name "securespace-sync"
