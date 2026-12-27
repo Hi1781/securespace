@@ -1,4 +1,4 @@
-/* SecureSpace v0.9.2
+/* SecureSpace v1.0.0
  * 多人 Mesh · E2EE 群聊 · 分片文件 · 多人会议 · 屏幕共享 · 传输加密开关
  */
 'use strict';
@@ -300,6 +300,10 @@ async function connectSignal() {
         toast(reason);
         break;
       }
+      default:
+        // 举手队列、分组状态这些由会议工具模块接管；没有它也不影响主流程
+        if (window.MeetTools && MeetTools.onServerMessage(msg)) break;
+        break;
     }
   };
   ws.onerror = () => { /* 由 onclose 统一处理重连 */ };
@@ -796,6 +800,8 @@ function onHostCmd(m) {
   }
   refreshHostUI();
   if (inMeeting) { renderMeetPeople(); layoutGrid(); }
+  // 分组开始/结束要让工具模块知道，它负责藏起别的组、弹出横幅
+  if (window.MeetTools) MeetTools.onHostCmd(m);
 }
 
 // ---------- 等候席 ----------
@@ -1052,6 +1058,11 @@ function handleMessage(id, msg) {
       peer.transfers.delete(msg.tid);
       break;
     }
+    default:
+      // 投票、问答、白板这些内容的解析都在 meet-tools.js 里，
+      // 它们同样走这条端到端加密通道，服务端看不到
+      if (window.MeetTools && MeetTools.onPeerMessage(id, msg)) break;
+      break;
   }
 }
 
@@ -1383,6 +1394,31 @@ async function startMeeting() {
   startDiagLoop();
   // 上次开着美颜、这次一进来就继续开，摄像头轨道已经就位
   if (prefs.beauty && cameraTrack) beautyStart();
+  mountMeetTools();
+}
+
+// 把会议工具（投票 / 问答 / 举手 / 分组 / 白板 / 录制 / 小结）挂上来。
+// 它只拿到下面这几个访问器，不碰 app.js 的内部变量，删掉它不会有副作用。
+function mountMeetTools() {
+  if (!window.MeetTools) return;
+  MeetTools.init({
+    get peers() { return peers; },
+    get selfId() { return selfId; },
+    get myName() { return myName; },
+    get room() { return room; },
+    get perms() { return myPerms; },
+    get role() { return myRole; },
+    get localStream() { return localStream; },
+    get meetingStartedAt() { return meetingStartedAt; },
+    send: (id, obj, opts) => secureSend(id, obj, opts),
+    sendAll: (obj, opts) => {
+      peers.forEach((p, id) => { Promise.resolve(secureSend(id, obj, opts)).catch(() => {}); });
+    },
+    sendHost: (a, e) => sendHost(a, e),
+    wsSend: (o) => { if (wsLive()) { try { ws.send(JSON.stringify(o)); } catch (err) {} } },
+    toast: (t) => toast(t),
+    escapeHtml: (s) => escapeHtml(s),
+  });
 }
 
 function startMeetingTimer() {
@@ -1598,6 +1634,8 @@ function hangup() {
   stopDiagLoop();
   layoutGrid();
   renderMeetPeople();
+  // 录到一半挂断也要收尾，否则文件永远不落地
+  if (window.MeetTools) MeetTools.destroy();
 }
 
 // ---------- 全屏（剧场）模式 ----------

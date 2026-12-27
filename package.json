@@ -1,6 +1,6 @@
 {
   "name": "securespace",
-  "version": "0.9.2",
+  "version": "1.0.0",
   "description": "P2P 端到端加密协作原型（Electron 壳）",
   "main": "main.js",
   "scripts": {

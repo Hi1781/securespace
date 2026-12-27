@@ -40,9 +40,12 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
 
 // 这几个地址是可选的加速通道，留空就纯走同源
 const CDN_ASSETS = {
-  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/ft0OE3ABNV',
-  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/rgcLKM6wwT',
+  'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/ba3B2dQUqh',
+  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/UAVLOTnVRm',
   'qrcode.js': process.env.CDN_QR || 'https://aka.doubaocdn.com/s/DJpv2NryOA',
+  // 会议工具模块也走 CDN：它和 app.js 必须同版本，
+  // 放同一批上传、同时换短链，新旧就不会错配
+  'meet-tools.js': process.env.CDN_MT || 'https://aka.doubaocdn.com/s/sqwvuiMoMy',
 };
 
 // 把 index.html 里的本地引用换成 CDN，并带上「失败自动回退同源」的兜底
@@ -163,6 +166,10 @@ function roomOf(name) {
       members: new Map(), waiting: new Map(),
       ownerKey: null, keyHash: null,
       locked: false, mutedAll: false, everyoneHost: false,
+      // 举手队列：服务端裁定先后顺序，客户端只管显示，改前端抢不到位置
+      hands: [],
+      // 分组讨论室：{ at, endsAt, groups: [{ gid, ids: [] }] }，null 表示未分组
+      breakouts: null,
       touched: Date.now(),
     };
     rooms.set(name, r);
@@ -208,7 +215,41 @@ function snapshotRoom(r) {
     })(),
     count: r.members.size,
     waitingCount: r.waiting.size,
+    hands: r.hands.length,
+    breakoutOpen: !!(r.breakouts && !r.breakouts.ended),
   };
+}
+
+// 举手队列发给所有人（不只是主持人）：成员也要能看到自己排第几
+function pushHandState(r) {
+  broadcast(r, { type: 'hand-state', hands: r.hands.map((h) => ({ id: h.id, name: h.name, at: h.at })) });
+}
+
+// 分组状态按人定制：每个人只知道自己那一组，别人分到哪组与他无关
+function pushBreakoutState(r) {
+  if (!r.breakouts) {
+    broadcast(r, { type: 'breakout-state', open: false, groups: [], myGid: null, endsAt: 0 });
+    return;
+  }
+  const b = r.breakouts;
+  const brief = b.groups.map((g) => ({
+    gid: g.gid,
+    name: g.name,
+    // 带上 id：重名的人也能分清谁在哪一组
+    ids: g.ids.filter((id) => r.members.has(id)),
+    names: g.ids.map((id) => (r.members.get(id) || {}).name).filter(Boolean),
+  }));
+  r.members.forEach((m, id) => {
+    const g = b.groups.find((x) => x.ids.includes(id));
+    send(m.ws, {
+      type: 'breakout-state',
+      open: !b.ended,
+      endsAt: b.endsAt || 0,
+      groups: brief,
+      myGid: g ? g.gid : null,
+      myName: g ? g.name : '',
+    });
+  });
 }
 
 // 把一个人正式放进房间，并把房间现状推给他和其它人
@@ -242,6 +283,24 @@ function admitMember(r, ws, name, pubKey) {
       send(p.ws, { type: 'peer-joined', id: ws.id, name, pubKey: ws.pubKey, role: me.role });
     }
   });
+  // 迟到的人要能立刻看到「谁在排队发言」「现在是不是在分组」
+  send(ws, { type: 'hand-state', hands: r.hands.map((h) => ({ id: h.id, name: h.name, at: h.at })) });
+  if (r.breakouts && !r.breakouts.ended) {
+    const b = r.breakouts;
+    const g = b.groups.find((x) => x.ids.includes(ws.id));
+    send(ws, {
+      type: 'breakout-state',
+      open: true,
+      endsAt: b.endsAt || 0,
+      groups: b.groups.map((x) => ({
+        gid: x.gid,
+        name: x.name,
+        names: x.ids.map((id2) => (r.members.get(id2) || {}).name).filter(Boolean),
+      })),
+      myGid: g ? g.gid : null,
+      myName: g ? g.name : '',
+    });
+  }
   pushHostState(r);
   broadcastRoomList();
 }
@@ -369,6 +428,30 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      // 举手：进队列的顺序由服务端记，谁先举谁在前，前端改不了
+      case 'raise-hand': {
+        const r = rooms.get(ws.room);
+        if (!r) return;
+        const me = r.members.get(ws.id);
+        if (!me) return;
+        if (!r.hands.some((h) => h.id === ws.id)) {
+          r.hands.push({ id: ws.id, name: me.name, at: Date.now() });
+          r.touched = Date.now();
+          pushHandState(r);
+          pushHostState(r);
+        }
+        break;
+      }
+
+      case 'lower-hand': {
+        const r = rooms.get(ws.room);
+        if (!r) return;
+        const before = r.hands.length;
+        r.hands = r.hands.filter((h) => h.id !== ws.id);
+        if (r.hands.length !== before) { pushHandState(r); pushHostState(r); }
+        break;
+      }
+
       // 主持人动作：全部在服务端校验，客户端伪造不掉
       case 'host': {
         const r = rooms.get(ws.room);
@@ -410,13 +493,18 @@ wss.on('connection', (ws) => {
           }
           case 'lower-all-hands': {
             if (!mine.canMuteAll) return deny('只有主持人能批量放下手');
+            r.hands = [];
             broadcast(r, { type: 'host-cmd', action: 'lower-all-hands', by: me.name });
+            pushHandState(r);
+            pushHostState(r);
             break;
           }
           case 'allow-speak': {
             if (!mine.canMuteOthers) return deny('没有管理他人的权限');
             if (!canActOn(r, me, tgt)) return deny('对方的权限不低于你');
+            r.hands = r.hands.filter((h) => h.id !== tgt.ws.id);
             broadcast(r, { type: 'host-cmd', action: 'unmute', by: me.name, target: tgt.ws.id, targetName: tgt.name });
+            pushHandState(r);
             break;
           }
 
@@ -427,10 +515,14 @@ wss.on('connection', (ws) => {
             broadcast(r, { type: 'host-cmd', action: 'kicked', by: me.name, target: tgt.ws.id, targetName: tgt.name });
             // 从成员表摘掉，但连接先留着让他读到 kicked
             r.members.delete(tgt.ws.id);
+            r.hands = r.hands.filter((h) => h.id !== tgt.ws.id);
+            if (r.breakouts) r.breakouts.groups.forEach((g) => { g.ids = g.ids.filter((x) => x !== tgt.ws.id); });
             tgt.ws.room = null;
             setTimeout(() => { try { tgt.ws.close(); } catch {} }, 800);
             broadcast(r, { type: 'peer-left', id: tgt.ws.id, name: tgt.name, kicked: true });
             pushHostState(r);
+            pushHandState(r);
+            if (r.breakouts) pushBreakoutState(r);
             broadcastRoomList();
             break;
           }
@@ -481,6 +573,54 @@ wss.on('connection', (ws) => {
             });
             broadcast(r, { type: 'host-cmd', action: 'everyone-host', by: me.name, value: r.everyoneHost });
             pushHostState(r);
+            break;
+          }
+
+          // 分组讨论室：分到哪一组由服务端定，成员自己跳组不算数
+          case 'breakout-open': {
+            if (!mine.canMuteAll) return deny('只有主持人能开启分组讨论');
+            const ids = [...r.members.entries()]
+              .sort((a, b) => a[1].joinAt - b[1].joinAt)
+              .map(([id]) => id);
+            if (ids.length < 2) return deny('至少两个人才能分组');
+            let n = parseInt(msg.count, 10) || 2;
+            n = Math.max(2, Math.min(8, n, ids.length));
+            // 洗牌，避免每次都按进房顺序分组，总是那几个人凑一起
+            for (let i = ids.length - 1; i > 0; i--) {
+              const j = Math.floor(Math.random() * (i + 1));
+              [ids[i], ids[j]] = [ids[j], ids[i]];
+            }
+            const groups = Array.from({ length: n }, (_, i) => ({ gid: 'g' + (i + 1), name: '第 ' + (i + 1) + ' 组', ids: [] }));
+            ids.forEach((id, i) => groups[i % n].ids.push(id));
+            let minutes = parseInt(msg.minutes, 10) || 10;
+            minutes = Math.max(1, Math.min(120, minutes));
+            r.breakouts = { at: Date.now(), endsAt: Date.now() + minutes * 60000, groups };
+            broadcast(r, { type: 'host-cmd', action: 'breakout-open', by: me.name, count: n, minutes });
+            pushBreakoutState(r);
+            pushHostState(r);
+            break;
+          }
+
+          case 'breakout-close': {
+            if (!mine.canMuteAll) return deny('只有主持人能结束分组讨论');
+            r.breakouts = null;
+            broadcast(r, { type: 'host-cmd', action: 'breakout-close', by: me.name });
+            pushBreakoutState(r);
+            pushHostState(r);
+            break;
+          }
+
+          case 'breakout-move': {
+            if (!mine.canMuteAll) return deny('只有主持人能调整分组');
+            if (!r.breakouts) return deny('当前没有进行中的分组');
+            if (!tgt) return deny('目标不在房间里');
+            const gid = String(msg.gid || '');
+            const to = r.breakouts.groups.find((g) => g.gid === gid);
+            if (!to) return deny('那一组不存在');
+            r.breakouts.groups.forEach((g) => { g.ids = g.ids.filter((x) => x !== tgt.ws.id); });
+            if (!to.ids.includes(tgt.ws.id)) to.ids.push(tgt.ws.id);
+            broadcast(r, { type: 'host-cmd', action: 'breakout-move', by: me.name, targetName: tgt.name, groupName: to.name });
+            pushBreakoutState(r);
             break;
           }
 
@@ -553,6 +693,12 @@ function leaveRoom(ws) {
   const me = r.members.get(ws.id);
   if (!me) { ws.room = null; return; }
   r.members.delete(ws.id);
+  r.hands = r.hands.filter((h) => h.id !== ws.id);
+  if (r.breakouts) {
+    r.breakouts.groups.forEach((g) => { g.ids = g.ids.filter((x) => x !== ws.id); });
+    // 房间空了，分组状态跟着散掉；否则下次开会还挂着上次的分组
+    if (r.members.size === 0) r.breakouts = null;
+  }
   r.touched = Date.now();
 
   // 房主走了就顺位交给下一个还在的人，别让房间失去管理者
@@ -571,6 +717,8 @@ function leaveRoom(ws) {
 
   broadcast(r, { type: 'peer-left', id: ws.id, name: me.name });
   pushHostState(r);
+  pushHandState(r);
+  if (r.breakouts) pushBreakoutState(r);
   broadcastRoomList();
   ws.room = null;
 }
