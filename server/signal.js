@@ -44,7 +44,7 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
 // 这几个地址是可选的加速通道，留空就纯走同源
 const CDN_ASSETS = {
   'app.js': process.env.CDN_APP || 'https://aka.doubaocdn.com/s/FzXEWDrmbv',
-  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/kv5IJO7Q0N',
+  'style.css': process.env.CDN_CSS || 'https://aka.doubaocdn.com/s/Td7AlR2GPA',
   // 大房间客户端也要能走 CDN，否则桌面版/单文件版连不上 /sfu
   'sfu-client.js': process.env.CDN_SFU || 'https://aka.doubaocdn.com/s/JGBWcglzdU',
   'qrcode.js': process.env.CDN_QR || 'https://aka.doubaocdn.com/s/DJpv2NryOA',

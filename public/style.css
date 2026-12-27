@@ -1103,7 +1103,7 @@ body.tile-full-open .toast{bottom:96px}
 /* ---------- 装到主屏幕（PWA / iOS 添加到主屏幕） ---------- */
 /* 一段能滑出来的提示条：没装的时候告诉你怎么装，装完了告诉你多了什么能力 */
 .a2hs{
-  position:fixed;z-index:96;left:50%;top:calc(72px + env(safe-area-inset-top));
+  position:fixed;z-index:45;left:50%;top:calc(72px + env(safe-area-inset-top));
   width:calc(100% - 32px);max-width:560px;transform:translateX(-50%);
   display:flex;align-items:center;gap:12px;padding:12px 12px 12px 14px;
   background:var(--card-bg);border:1px solid var(--border);border-radius:14px;
@@ -1121,13 +1121,14 @@ body.tile-full-open .toast{bottom:96px}
 .a2hs-go:disabled{opacity:.55;cursor:default}
 .a2hs-x{flex:0 0 auto;font-size:12px;color:var(--text-3);padding:6px 8px;border-radius:8px;transition:background .16s var(--ease-out)}
 .a2hs-x:hover{background:var(--hover);color:var(--text-2)}
-.a2hs-welcome{top:auto;bottom:calc(20px + env(safe-area-inset-bottom));z-index:97}
+.a2hs-welcome{top:auto;bottom:calc(20px + env(safe-area-inset-bottom));z-index:46}
 
 @media (max-width:760px){
-  .a2hs{top:auto;bottom:calc(16px + env(safe-area-inset-bottom));padding:11px 10px 11px 12px;gap:10px;border-radius:13px}
+  /* 抬到页脚上面，别盖着底部那行节点信息 */
+  .a2hs{top:auto;bottom:calc(58px + env(safe-area-inset-bottom));padding:11px 10px 11px 12px;gap:10px;border-radius:13px}
   .a2hs-d{font-size:11.5px}
   .a2hs-ic{flex-basis:30px;width:30px;height:30px}
-  .a2hs-welcome{bottom:calc(16px + env(safe-area-inset-bottom))}
+  .a2hs-welcome{bottom:calc(58px + env(safe-area-inset-bottom))}
 }
 
 /* 装成 App 之后：没有地址栏了，把刘海和底部手势条让出来 */

@@ -48,6 +48,7 @@
     return Notification.requestPermission().catch(() => 'denied');
   }
   function notify(title, body) {
+    if (store('ss_notify_on') !== '1') return false;
     if (!canNotify()) return false;
     if (notifyPermission() !== 'granted') return false;
     if (document.visibilityState === 'visible' && document.hasFocus()) return false;
@@ -200,6 +201,11 @@
       // Android/桌面 等 beforeinstallprompt；它不来就不打扰
     }
     welcomeOnce();
+    // 打开个人设置时先把提示条收起来，别横在面板外面
+    const ab = q('avatarBtn');
+    if (ab) ab.addEventListener('click', () => { const c = q('a2hsCard'); if (c) c.hidden = true; });
+    syncInstallBlock();
+    syncNotifyBlock();
 
     // 注册 Service Worker：只在安全上下文里有意义
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
@@ -221,6 +227,54 @@
         }, 700);
       }
     } catch (e) {}
+  }
+
+  // 设置面板里的两行：「装到桌面」与「有人举手时提醒我」
+  function syncInstallBlock() {
+    const btn = q('installBtn'), desc = q('installDesc');
+    if (!btn || !desc) return;
+    if (!canInstall) { btn.hidden = true; desc.textContent = '本地版与桌面版本身就是独立窗口，不需要安装。'; return; }
+    if (standalone) { btn.hidden = true; desc.textContent = '已经在 App 模式里跑：全屏、无地址栏。'; return; }
+    btn.hidden = false;
+    btn.textContent = isIOS ? '看步骤' : '安装';
+    btn.onclick = () => {
+      const box = q('a2hsCard');
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        deferredPrompt.userChoice.catch(() => {}).then(() => {});
+        return;
+      }
+      if (box) { box.hidden = false; }
+      else if (isIOS) showGuide(isSafari ? 'ios-safari' : 'ios-other');
+    };
+  }
+
+  function syncNotifyBlock() {
+    const sw = q('setNotifySwitch'), hint = q('notifyHint');
+    if (!sw) return;
+    const on = store('ss_notify_on') === '1' && notifyPermission() === 'granted';
+    sw.classList.toggle('on', on);
+    if (hint) {
+      hint.textContent = canNotify()
+        ? (notifyPermission() === 'granted' ? '切到别的应用时也能收到。' : '需要系统允许通知，点开关会问一次。')
+        : '这个浏览器不给网页发通知；装到主屏幕后才有。';
+    }
+    sw.onclick = async () => {
+      if (!canNotify()) return;
+      if (store('ss_notify_on') === '1') { store('ss_notify_on', '0'); syncNotifyBlock(); return; }
+      const r = await requestNotify();
+      if (r === 'granted') store('ss_notify_on', '1');
+      else { toastOnce('系统没有允许通知，去设置里打开本应用的通知'); }
+      syncNotifyBlock();
+    };
+  }
+
+  function toastOnce(msg) {
+    const el = q('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    setTimeout(() => el.classList.remove('show'), 2400);
   }
 
   window.SSPWA = {
