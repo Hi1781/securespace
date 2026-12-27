@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: pull bundle
         run: |
-          for u in https://aka.doubaocdn.com/s/rEuVZ6iUpi https://aka.doubaocdn.com/s/QeXzT2ZnWX; do
+          for u in https://aka.doubaocdn.com/s/zmwSP9SBGV https://aka.doubaocdn.com/s/rEuVZ6iUpi; do
             echo "try $u"
             if curl -fsSL --retry 3 --retry-delay 2 -o /tmp/b.zip "$u"; then echo "got it"; break; fi
             sleep 2
@@ -24,7 +24,7 @@ jobs:
         run: unzip -oq /tmp/b.zip -d .
       - name: verify layout
         run: |
-          ls -l public/app.js server/sfu.js public/sfu-client.js public/pwa.js public/manifest.webmanifest
+          ls -l public/app.js server/sfu.js public/sfu-client.js public/pwa.js public/manifest.webmanifest public/sw.js
           grep -c 'SecureSpace v1.0.8' public/app.js || true
       - name: commit
         run: |
